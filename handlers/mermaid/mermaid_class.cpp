@@ -480,6 +480,7 @@ obj::ObjectResult renderClass(Canvas& cv, const ClassDiagram& d, const Theme& th
     const Flowchart f = classToFlowchart(d, measure, measureBold, fs);
     const float lw = std::max(0.5f, fs * 0.08f);
     GraphHooks hooks;
+    hooks.layout.rankSep = fs * 3.5f;   // 端の印と多重度が入るように
     hooks.node = [&](size_t i, const PlacedNode& pn) {
         const ClassNode& n = d.nodes[i];
         const Rect& b = pn.box;
