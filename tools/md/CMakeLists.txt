@@ -19,30 +19,27 @@ if(TARGET typeset_mermaid)
     target_compile_definitions(typeset_md PRIVATE TYPESET_MD_HAS_MERMAID)
 endif()
 
-# コードブロックの色付け（Lexilla）。vcpkg の lexilla は Windows 専用なので、scintilla.org の配布 zip を
-# FetchContent で取り（ハッシュは vcpkg のポートと同じ）、字句解析器を静的ライブラリにする。
+# コードブロックの色付け（Lexilla）。vcpkg の lexilla は Windows 専用（msbuild）なので、GitHub の ScintillaOrg/lexilla の
+# タグ（scintilla.org の配布 zip と中身は同じ）を FetchContent で取り、字句解析器を静的ライブラリにする。Lexilla が参照する
+# Scintilla のヘッダ 3 つは third_party/scintilla に持つ（Scintilla は GitHub に公式の置き場が無いため）。
 # OFF なら色付けせずに単色で組む（ダウンロードしない）
-option(TYPESET_TOOLS_HIGHLIGHT "Highlight code blocks with Lexilla (downloads Lexilla/Scintilla sources)" ON)
+option(TYPESET_TOOLS_HIGHLIGHT "Highlight code blocks with Lexilla (downloads Lexilla sources from GitHub)" ON)
 if(TYPESET_TOOLS_HIGHLIGHT)
     include(FetchContent)
     FetchContent_Declare(lexilla
-        URL https://www.scintilla.org/lexilla546.zip
-        URL_HASH SHA512=7290de2acbe9e52cac31aa3bf89dae66faa2040b45e715a2e18d2dd5804b2486dac8ae1cec68d8dc9215fc953628d492dbf57e61751011d17c3d70899a47dec0
+        URL https://github.com/ScintillaOrg/lexilla/archive/refs/tags/rel-5-4-6.tar.gz
+        URL_HASH SHA256=44ccf9a8db60c9d7e9e16472b3f3c74dedfe8bf2acd2340db673ae81ea72b990
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
         SOURCE_SUBDIR "cmake-not-used")
-    FetchContent_Declare(scintilla
-        URL https://www.scintilla.org/scintilla558.zip
-        URL_HASH SHA512=b1cb0249426331c9fa14e3d3908be629814b10cba552f40ee7e7fe93957994a49550dd0ecb5a3d21d44f91ae9ba91f5fc3c1248700ddebcc7cd41334dc41adaf
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-        SOURCE_SUBDIR "cmake-not-used")
-    FetchContent_MakeAvailable(lexilla scintilla)
+    FetchContent_MakeAvailable(lexilla)
+    set(SCINTILLA_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/scintilla/include)
 
     file(GLOB LEXILLA_SOURCES CONFIGURE_DEPENDS
         ${lexilla_SOURCE_DIR}/lexlib/*.cxx
         ${lexilla_SOURCE_DIR}/lexers/*.cxx)
     add_library(lexilla_core STATIC ${LEXILLA_SOURCES} ${lexilla_SOURCE_DIR}/src/Lexilla.cxx)
     target_include_directories(lexilla_core
-        PUBLIC ${lexilla_SOURCE_DIR}/include ${scintilla_SOURCE_DIR}/include
+        PUBLIC ${lexilla_SOURCE_DIR}/include ${SCINTILLA_INCLUDE_DIR}
         PRIVATE ${lexilla_SOURCE_DIR}/lexlib)
     target_compile_features(lexilla_core PUBLIC cxx_std_17)
     if(MSVC)
