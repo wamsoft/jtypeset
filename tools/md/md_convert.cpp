@@ -1514,8 +1514,12 @@ struct Converter::Impl {
             for (const std::string& e : registry->errors()) warnings.push_back(e);
     }
 
+    /// シェイピングのキャッシュ（同じ Flow を幅を変えて組み直すときに使い回す）
+    std::shared_ptr<inl::ShapeCache> shapeCache = std::make_shared<inl::ShapeCache>();
+
     std::vector<page::Page> layout(const page::PageSequence& seq) {
         page::FlowLayouter layouter(fonts);
+        layouter.setShapeCache(shapeCache);
         std::vector<page::Page> pages = layouter.layout(flow, seq, layoutOptions());
         collectObjectErrors();
         return pages;
@@ -1523,6 +1527,7 @@ struct Converter::Impl {
 
     page::ContinuousDocument layoutContinuous(const page::PageMaster& master, const page::ContinuousOptions& copts) {
         page::FlowLayouter layouter(fonts);
+        layouter.setShapeCache(shapeCache);
         page::ContinuousDocument doc = layouter.layoutContinuous(flow, master, layoutOptions(), copts);
         collectObjectErrors();
         return doc;
@@ -1548,6 +1553,7 @@ page::ContinuousDocument Converter::layoutContinuous(const page::PageMaster& mas
                                                      const page::ContinuousOptions& copts) {
     return impl_->layoutContinuous(master, copts);
 }
+inl::ShapeCache& Converter::shapeCache() { return *impl_->shapeCache; }
 page::PageSequence Converter::pageSequence() const { return impl_->pageSequence(); }
 const block::Flow& Converter::flow() const { return impl_->flow; }
 const Options& Converter::options() const { return impl_->opts; }

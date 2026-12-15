@@ -1,5 +1,5 @@
 /**
- * md_viewer — Markdown ビューワー（試作。ビューワー化検討.md §10 段 1〜4）
+ * md_viewer — Markdown ビューワー（試作。ビューワー化検討.md §10 段 1〜5）
  *
  * Markdown を連続モード（FlowLayouter::layoutContinuous）で組み、view::DocumentIndex（ブロックの二分探索＋
  * ブロック内の帯）で見えている要素だけを引いて描く。窓では横幅いっぱい × 512px の帯のタイルを持ち、
@@ -14,10 +14,11 @@
  *  - Ctrl+ホイール・+/- で拡大縮小（画として拡大。組み直さない）、0 で 100%、F で幅に合わせる
  *  - リンクをクリックで開く（文書内・脚注は飛ぶ。Backspace / Alt+← で戻る）。ドラッグで選択、Ctrl+C で写す、Ctrl+A で全選択
  *  - Ctrl+F で検索（打つと当たりを強調。Enter / F3 で次、Shift+Enter / Shift+F3 で前、Esc で閉じる）
+ *  - M でリフローの切り替え（窓の幅で組み直す。幅を変えている間は見えている所だけ組み、落ち着いたら全文を組む）
  *  - W で窓の幅に組み直す、R で読み直す（どちらも見ている行を保つ）、T でタイルの切り替え、Esc / Q で終わる
  * タイトルに 1 フレームの時間を出す。
  *
- * 既知の制限: 縦組み・段組は横組み 1 段にして組む。窓の幅を変えても自動では組み直さない（段 5）。
+ * 既知の制限: 縦組み・段組は横組み 1 段にして組む。
  */
 #include <algorithm>
 #include <chrono>
@@ -85,6 +86,7 @@ const char* kUsage =
     "  --goto NAME           文書内リンクの名前（見出しの slug・ラベル）の位置を表示する（--snapshot）\n"
     "  --notes MODE          脚注の置き方: end（文末注。既定）/ section（節末注）/ none（置かない）\n"
     "  --no-tiles            タイルを使わず毎回描く\n"
+    "  --reflow              窓の幅で組み直す（拡大は文字を大きくして組み直す。M で切り替え）\n"
     "  --compare-layout      縦長の 1 ページ（ページモード）で組む時間も測って比べる\n"
     "  --bench               窓を出さずに描画の時間を測る\n"
     "  --view WxH            --bench / --snapshot の画面の大きさ（ピクセル。既定 1280x900）\n"
@@ -101,11 +103,23 @@ struct ViewDoc {
     view::DocumentIndex index;
 };
 
+struct LoadOptions {
+    Value overrides = Value::makeMap();
+    float widthPt = 0.0f;
+    float pageWidthPt = 0.0f;   ///< 判型の幅を置き換える（W: 窓の幅に組み直す、リフロー）
+    page::NotePlacement notes = page::NotePlacement::End;
+    bool compareLayout = false;
+};
+
 struct Document {
     std::string path;
+    std::shared_ptr<md::Converter> conv;   ///< 組み直しに使う（Flow とシェイピングのキャッシュを持つ）
+    page::PageMaster baseMaster;           ///< 設定の判型（幅を置き換える前）
     std::shared_ptr<const ViewDoc> view;
     float pageWidth = 0.0f;
+    float lineLength = 0.0f;               ///< 版面の幅（pt）
     double contentHeight = 0.0;
+    bool interim = false;                  ///< 見えている所だけ組み直した途中の文書（ほかは推定の高さの空箱）
     size_t items = 0;
     size_t blocks = 0;
     size_t notesBlocks = 0;
@@ -115,30 +129,9 @@ struct Document {
     double indexMs = 0.0;
 };
 
-struct LoadOptions {
-    Value overrides = Value::makeMap();
-    float widthPt = 0.0f;
-    float pageWidthPt = 0.0f;   ///< 判型の幅を置き換える（W: 窓の幅に組み直す）
-    page::NotePlacement notes = page::NotePlacement::End;
-    bool compareLayout = false;
-};
-
-Document loadDocument(const std::string& path, const LoadOptions& lo) {
-    Document d;
-    d.path = path;
-    std::string md;
-    if (!md::readFileBytes(path, md)) throw std::runtime_error("cannot read " + path);
-    const auto abs = std::filesystem::absolute(std::filesystem::u8path(path));
-
-    auto t0 = Clock::now();
-    md::Converter conv(md::Options{}, pathString(abs.parent_path()), lo.overrides);
-    conv.convert(md);
-    d.convertMs = msSince(t0);
-    for (const std::string& w : conv.warnings()) err("md_viewer: warning: " + w);
-
-    page::PageMaster master = conv.pageSequence().master;
-    if (master.writingMode != WritingMode::HorizontalTb) err("md_viewer: 縦組みはまだ扱わないので横組みで組みます");
-    if (master.columns != 1) err("md_viewer: 段組はまだ扱わないので 1 段で組みます");
+/// 設定の判型の幅を置き換える
+page::PageMaster masterFor(const page::PageMaster& base, const LoadOptions& lo) {
+    page::PageMaster master = base;
     if (lo.widthPt > 0.0f) master.size.w = lo.widthPt + master.margin.inner + master.margin.outer;
     if (lo.pageWidthPt > 0.0f) {
         // 余白が幅の 1/4 を越えないように縮める（狭い窓）
@@ -150,38 +143,132 @@ Document loadDocument(const std::string& path, const LoadOptions& lo) {
         }
         master.size.w = lo.pageWidthPt;
     }
+    return master;
+}
 
-    page::ContinuousOptions co;
-    co.notes = lo.notes;
+/// 組んだ結果を文書に入れて索引を作る
+void setLayout(Document& d, page::ContinuousDocument doc, float lineLength, bool interim) {
     auto vd = std::make_shared<ViewDoc>();
-    t0 = Clock::now();
-    vd->doc = conv.layoutContinuous(master, co);
-    d.layoutMs = msSince(t0);
-    d.pageWidth = vd->doc.pageSize.w;
-    d.contentHeight = vd->doc.height;
-
-    if (lo.compareLayout) {
-        page::PageSequence seq = conv.pageSequence();
-        seq.master = master;
-        seq.master.writingMode = WritingMode::HorizontalTb;
-        seq.master.columns = 1;
-        seq.master.header.reset();
-        seq.master.footer.reset();
-        seq.master.size.h = kTallPage;
-        t0 = Clock::now();
-        const std::vector<page::Page> pages = conv.layout(seq);
-        d.tallLayoutMs = msSince(t0);
-    }
-
-    t0 = Clock::now();
+    vd->doc = std::move(doc);
+    const auto t0 = Clock::now();
     vd->index = view::DocumentIndex(vd->doc);
     d.indexMs = msSince(t0);
+    d.pageWidth = vd->doc.pageSize.w;
+    d.contentHeight = vd->doc.height;
+    d.lineLength = lineLength;
+    d.interim = interim;
+    d.items = 0;
+    d.notesBlocks = 0;
     for (const page::BlockResult& b : vd->doc.blocks) {
         d.items += b.dl.items.size();
         if (b.kind == page::BlockResult::Kind::Notes) ++d.notesBlocks;
     }
     d.blocks = vd->doc.blocks.size();
     d.view = std::move(vd);
+}
+
+/// 全文を組み直す（幅を変えたとき。シェイピングはキャッシュから）
+void relayoutFull(Document& d, const LoadOptions& lo) {
+    const page::PageMaster master = masterFor(d.baseMaster, lo);
+    page::ContinuousOptions co;
+    co.notes = lo.notes;
+    const auto t0 = Clock::now();
+    page::ContinuousDocument doc = d.conv->layoutContinuous(master, co);
+    d.layoutMs = msSince(t0);
+    setLayout(d, std::move(doc), master.size.w - master.margin.inner - master.margin.outer, false);
+}
+
+/**
+ * 見えている所だけ組み直す（ビューワー化検討.md §7.4）。文書座標 [y0, y1) に掛かる Flow のブロックを前の結果の再開点から
+ * 新しい幅で組み、ほかのブロックは高さを推定した空箱にする（段落のあるブロックは 高さ × 旧版面幅 / 新版面幅）。
+ * 全文を組み直すまでのつなぎ。組んだ時間（ms）を返す
+ */
+double relayoutVisible(Document& d, const LoadOptions& lo, double y0, double y1) {
+    const page::ContinuousDocument& old = d.view->doc;
+    const page::PageMaster master = masterFor(d.baseMaster, lo);
+    const float newLine = master.size.w - master.margin.inner - master.margin.outer;
+    size_t first = static_cast<size_t>(-1), last = 0;
+    for (size_t i = view::blockAt(old, y0); i < old.blocks.size() && old.blocks[i].top < y1; ++i) {
+        const page::BlockResult& b = old.blocks[i];
+        if (b.kind != page::BlockResult::Kind::Block) continue;
+        first = std::min(first, b.blockIndex);
+        last = std::max(last, b.blockIndex);
+    }
+    const auto t0 = Clock::now();
+    page::ContinuousDocument part;
+    if (first != static_cast<size_t>(-1)) {
+        page::ContinuousOptions co;
+        co.notes = lo.notes;
+        co.firstBlock = first;
+        co.endBlock = last + 1;
+        co.resumeFrom = &old;
+        part = d.conv->layoutContinuous(master, co);
+    }
+    const double ms = msSince(t0);
+
+    // 前の文書のブロックの並びのまま、組んだものを差し替え、ほかは推定の高さの空箱にする
+    page::ContinuousDocument doc;
+    doc.writingMode = old.writingMode;
+    const double ratio = newLine > 0.0f && d.lineLength > 0.0f ? d.lineLength / newLine : 1.0;
+    double pos = old.blocks.empty() ? 0.0 : old.blocks.front().top;
+    size_t k = 0;
+    for (const page::BlockResult& b : old.blocks) {
+        page::BlockResult nb;
+        if (b.kind == page::BlockResult::Kind::Block && b.blockIndex >= first && b.blockIndex <= last &&
+            k < part.blocks.size()) {
+            nb = std::move(part.blocks[k++]);
+        } else {
+            nb.kind = b.kind;
+            nb.blockIndex = b.blockIndex;
+            nb.resume = b.resume;
+            const bool text = !b.paragraphs.empty() || b.dl.items.empty();
+            nb.height = static_cast<Pt>(text ? b.height * ratio : b.height);
+            for (page::Anchor a : b.anchors) {
+                a.pos = static_cast<Pt>(text ? a.pos * ratio : a.pos);
+                nb.anchors.push_back(a);
+            }
+        }
+        nb.top = pos;
+        nb.dl.page = Size{master.size.w, nb.height};
+        pos += nb.height;
+        doc.blocks.push_back(std::move(nb));
+    }
+    doc.height = pos + master.margin.bottom;
+    doc.pageSize = Size{master.size.w, static_cast<Pt>(doc.height)};
+    setLayout(d, std::move(doc), newLine, true);
+    return ms;
+}
+
+Document loadDocument(const std::string& path, const LoadOptions& lo) {
+    Document d;
+    d.path = path;
+    std::string md;
+    if (!md::readFileBytes(path, md)) throw std::runtime_error("cannot read " + path);
+    const auto abs = std::filesystem::absolute(std::filesystem::u8path(path));
+
+    auto t0 = Clock::now();
+    d.conv = std::make_shared<md::Converter>(md::Options{}, pathString(abs.parent_path()), lo.overrides);
+    d.conv->convert(md);
+    d.convertMs = msSince(t0);
+    for (const std::string& w : d.conv->warnings()) err("md_viewer: warning: " + w);
+
+    d.baseMaster = d.conv->pageSequence().master;
+    if (d.baseMaster.writingMode != WritingMode::HorizontalTb) err("md_viewer: 縦組みはまだ扱わないので横組みで組みます");
+    if (d.baseMaster.columns != 1) err("md_viewer: 段組はまだ扱わないので 1 段で組みます");
+    relayoutFull(d, lo);
+
+    if (lo.compareLayout) {
+        page::PageSequence seq = d.conv->pageSequence();
+        seq.master = masterFor(d.baseMaster, lo);
+        seq.master.writingMode = WritingMode::HorizontalTb;
+        seq.master.columns = 1;
+        seq.master.header.reset();
+        seq.master.footer.reset();
+        seq.master.size.h = kTallPage;
+        t0 = Clock::now();
+        const std::vector<page::Page> pages = d.conv->layout(seq);
+        d.tallLayoutMs = msSince(t0);
+    }
     return d;
 }
 
@@ -197,6 +284,7 @@ struct View {
     double scrollY = 0.0;   ///< 表示の上端（文書の pt）
     double scrollX = 0.0;   ///< 表示の左端（文書の pt。文書が窓より広いときだけ）
     bool tiles = true;
+    bool reflow = false;    ///< 窓の幅で組み直す（拡大は文字を大きくして組み直す）。false なら設定の幅で組んで画として拡大
 
     float scale() const { return zoom * density * 96.0f / 72.0f; }
     double maxScrollY(const Document& d) const { return std::max(0.0, d.contentHeight - height / scale()); }
@@ -261,6 +349,16 @@ public:
         params_ = Params{params_.gen + 1, std::move(doc), width, scale, dx};
         tiles_.clear();
         queue_.clear();
+    }
+
+    /// 描くのを止めてワーカーが手を離すまで待つ（組み直しの間はフォントを使わせない）。次の setParams で再開する
+    void idle() {
+        std::unique_lock<std::mutex> lk(m_);
+        queue_.clear();
+        tiles_.clear();
+        params_.doc.reset();
+        ++params_.gen;
+        doneCv_.wait(lk, [&] { return !busy_; });
     }
 
     /// 画面（文書のデバイス行 devTop から height 行）を buf に組み立てる。見えているタイルが無ければ描き上がるまで待つ。
@@ -360,10 +458,12 @@ private:
             const int64_t n = queue_.front();
             queue_.pop_front();
             const Params p = params_;
+            if (!p.doc) continue;
             if (clearRenderer_) {
                 renderer.clearCache();
                 clearRenderer_ = false;
             }
+            busy_ = true;
             lk.unlock();
             Tile t;
             t.px.assign(static_cast<size_t>(p.width) * kTileH, 0xFFFFFFFFu);
@@ -371,6 +471,7 @@ private:
                              &t.stats);
             t.ready = true;
             lk.lock();
+            busy_ = false;
             if (p.gen == params_.gen) {
                 auto it = tiles_.find(n);
                 if (it != tiles_.end()) it->second = std::move(t);
@@ -386,6 +487,7 @@ private:
     std::map<int64_t, Tile> tiles_;    ///< ready でないものは描く列にある
     std::deque<int64_t> queue_;
     bool quit_ = false;
+    bool busy_ = false;                ///< ワーカーが描いている（m_ を離している）
     bool clearRenderer_ = false;
     std::thread worker_;
 };
@@ -406,7 +508,7 @@ struct Series {
     double avg() const { return n ? sum / n : 0.0; }
 };
 
-void bench(const Document& d, View v) {
+void bench(const Document& d, View v, const LoadOptions& lo) {
     std::vector<uint32_t> buf;
     const int kPositions = 20;
     auto positions = [&](const View& vv) {
@@ -478,6 +580,46 @@ void bench(const Document& d, View v) {
                     "位置の控えと戻し 平均 %.3f ms / 最大 %.2f ms（200 点）\n",
                     hits.size(), findMs, hits2.size(), find2Ms, all.size(), copyMs, hit.avg(), hit.max, link.avg(),
                     link.max, anchor.avg(), anchor.max);
+    }
+
+    // リフロー: 幅を変えて全文を組み直す（シェイピングはキャッシュから）／見えている所だけ組み直す
+    {
+        inl::ShapeCache& cache = d.conv->shapeCache();
+        std::printf("\n[リフロー（版面幅 %.0f pt から）]\n", d.lineLength);
+        for (float f : {0.8f, 0.6f, 1.2f}) {
+            Document w = d;
+            LoadOptions l = lo;
+            l.pageWidthPt = d.pageWidth * f;
+            const size_t h0 = cache.hits(), m0 = cache.misses();
+            relayoutFull(w, l);
+            std::printf("  幅 x%.1f の全文: %.0f ms（キャッシュ 当たり %zu / 外れ %zu）、高さ %.0f pt\n", f, w.layoutMs,
+                        cache.hits() - h0, cache.misses() - m0, w.contentHeight);
+        }
+        std::printf("  キャッシュ: %zu 件、%.1f MB\n", cache.entries(), cache.bytes() / 1048576.0);
+        {
+            Document w = d;
+            LoadOptions l = lo;
+            l.pageWidthPt = d.pageWidth * 0.7f;
+            cache.clear();
+            relayoutFull(w, l);
+            std::printf("  （比較）キャッシュを空にして幅 x0.7 の全文: %.0f ms\n", w.layoutMs);
+        }
+        Series vis;
+        size_t maxBlocks = 0;
+        const double screen = v.height / v.scale();
+        for (int i = 0; i < 20; ++i) {
+            Document w = d;
+            LoadOptions l = lo;
+            l.pageWidthPt = d.pageWidth * (0.6f + 0.03f * static_cast<float>(i % 10));
+            const double y = std::max(0.0, d.contentHeight - screen) * i / 19.0;
+            const double ms = relayoutVisible(w, l, y - screen, y + 2.0 * screen);
+            vis.add(ms, 10.0);
+            size_t n = 0;
+            for (const page::BlockResult& b : w.view->doc.blocks) n += !b.dl.items.empty();
+            maxBlocks = std::max(maxBlocks, n);
+        }
+        std::printf("  見えている所（前後 1 画面）だけ: 平均 %.1f ms / 最大 %.1f ms（10ms 以上 %d 回、20 か所）。組んだブロックは最大 %zu\n",
+                    vis.avg(), vis.max, vis.over, maxBlocks);
     }
 
     // 2) タイル: 文書を上から下まで一定の速さでスクロールする（60fps の間隔で。先描きは裏で進む）
@@ -658,24 +800,55 @@ int runWindow(Document doc, View v, LoadOptions lo, Marks marks) {
         revealHit(v, doc, marks);
         dirty = true;
     };
-    // 組み直し・読み直し（見ている行を保つ。選択は捨て、検索はやり直す）
-    auto relayout = [&](const LoadOptions& next) {
+    // 組み直し（見ている行を保つ）。kind: 0 = ファイルを読み直す、1 = 全文を組み直す、2 = 見えている所だけ組み直す
+    // （リフローで窓の幅を変えている間。落ち着いたら全文を組む）
+    bool pendingFull = false;
+    Clock::time_point lastReflow = Clock::now();
+    double lastReflowMs = -1.0;
+    constexpr double kSettleMs = 250.0;   // 窓の幅が変わらなくなってから全文を組むまで
+    auto relayout = [&](const LoadOptions& next, int kind) {
         try {
+            tiles.idle();   // 組む間はワーカーにフォントを使わせない
             const view::ScrollAnchor keep = view::scrollAnchorAt(doc.view->doc, v.scrollY);
-            Document nd = loadDocument(doc.path, next);
+            const size_t blocksBefore = doc.blocks;
+            const auto t0 = Clock::now();
+            if (kind == 0) {
+                Document nd = loadDocument(doc.path, next);
+                doc = std::move(nd);
+            } else if (kind == 1) {
+                relayoutFull(doc, next);
+            } else {
+                const double h = v.height / v.scale();
+                relayoutVisible(doc, next, v.scrollY - h, v.scrollY + 2.0 * h);
+            }
+            lastReflowMs = msSince(t0);
             lo = next;
-            doc = std::move(nd);
             raster.clearCache();
             if (const auto y = view::resolveScrollAnchor(doc.view->doc, keep)) v.scrollY = *y;
             v.clamp(doc);
-            marks.selA.reset();
-            marks.selB.reset();
             history.clear();
-            if (!marks.query.empty()) runSearch(false);
+            // 位置（ブロック・段落・文字）は幅に依らないので、ブロックの並びが同じなら選択と検索の当たりはそのまま
+            if (kind == 0 || doc.blocks != blocksBefore) {
+                marks.selA.reset();
+                marks.selB.reset();
+                if (!marks.query.empty()) runSearch(false);
+            }
+            pendingFull = kind == 2;
+            lastReflow = Clock::now();
             dirty = true;
         } catch (const std::exception& ex) {
             err(std::string("md_viewer: ") + ex.what());
         }
+    };
+    // リフロー: 窓の幅（pt）が組んだ幅と違えば、見えている所だけ組み直す
+    auto checkReflow = [&]() {
+        if (!v.reflow) return;
+        const float want = v.width / v.scale();
+        if (std::abs(want - doc.pageWidth) <= 0.5f) return;
+        LoadOptions next = lo;
+        next.widthPt = 0.0f;
+        next.pageWidthPt = want;
+        relayout(next, 2);
     };
     auto openLink = [&](const std::string& href) {
         if (!href.empty() && href[0] == '#') {
@@ -701,7 +874,20 @@ int runWindow(Document doc, View v, LoadOptions lo, Marks marks) {
 
     while (running) {
         SDL_Event e;
-        const bool got = dirty ? SDL_PollEvent(&e) : SDL_WaitEvent(&e);
+        bool got = false;
+        if (dirty) {
+            got = SDL_PollEvent(&e);
+        } else if (pendingFull) {
+            const double remaining = kSettleMs - msSince(lastReflow);
+            if (remaining <= 0.0) {
+                relayout(lo, 1);   // 落ち着いたので全文を組む
+                continue;
+            }
+            got = SDL_WaitEventTimeout(&e, static_cast<Sint32>(std::ceil(remaining)));
+            if (!got) continue;
+        } else {
+            got = SDL_WaitEvent(&e);
+        }
         if (got) {
             switch (e.type) {
             case SDL_EVENT_QUIT: running = false; break;
@@ -861,13 +1047,23 @@ int runWindow(Document doc, View v, LoadOptions lo, Marks marks) {
                 else if (k == SDLK_0 || k == SDLK_KP_0) setZoom(1.0f, v.width * 0.5f, 0.0f);
                 else if (k == SDLK_F) setZoom(v.width / (doc.pageWidth * v.density * 96.0f / 72.0f), 0.0f, 0.0f);
                 else if (k == SDLK_T) { v.tiles = !v.tiles; dirty = true; }
-                else if (k == SDLK_W) {
+                else if (k == SDLK_M) {
+                    // リフローの切り替え。切ると設定の幅に戻す
+                    v.reflow = !v.reflow;
+                    if (!v.reflow) {
+                        LoadOptions next = lo;
+                        next.pageWidthPt = 0.0f;
+                        relayout(next, 1);
+                    }
+                    dirty = true;
+                }
+                else if (k == SDLK_W && !v.reflow) {
                     LoadOptions next = lo;
                     next.widthPt = 0.0f;
                     next.pageWidthPt = v.width / v.scale();
-                    relayout(next);
+                    relayout(next, 1);
                 }
-                else if (k == SDLK_R) relayout(lo);
+                else if (k == SDLK_R) relayout(lo, 0);
                 break;
             }
             default: break;
@@ -875,6 +1071,7 @@ int runWindow(Document doc, View v, LoadOptions lo, Marks marks) {
             if (dirty) continue;   // たまったイベントを先に処理する
         }
         if (!dirty) continue;
+        checkReflow();
         if (v.tiles) {
             tiles.setParams(doc.view, v.width, v.scale(), v.dx(doc));
             last = tiles.compose(v.devTop(), v.height, buf);
@@ -901,12 +1098,18 @@ int runWindow(Document doc, View v, LoadOptions lo, Marks marks) {
             const std::string mode =
                 v.tiles ? "タイル" + (last.tilesWaited ? "（待ち " + std::to_string(last.tilesWaited) + " 枚）" : std::string())
                         : "直接 " + std::to_string(last.blocks) + " ブロック";
-            char buf2[160];
+            char buf2[256];
             std::snprintf(buf2, sizeof(buf2), "%.1f ms＋転送 %.1f ms（%s）", last.ms, lastUpload, mode.c_str());
             status = buf2;
+            if (lastReflowMs >= 0.0) {
+                std::snprintf(buf2, sizeof(buf2), " — %s %.0f ms", doc.interim ? "見えている所を組み直し" : "組み直し",
+                              lastReflowMs);
+                status += buf2;
+            }
         }
         char title[1024];
-        std::snprintf(title, sizeof(title), "md_viewer — %s — %.0f%% — %s", name.c_str(), v.zoom * 100.0f, status.c_str());
+        std::snprintf(title, sizeof(title), "md_viewer — %s — %.0f%%%s — %s", name.c_str(), v.zoom * 100.0f,
+                      v.reflow ? "（リフロー）" : "", status.c_str());
         SDL_SetWindowTitle(win, title);
     }
     if (tex) SDL_DestroyTexture(tex);
@@ -926,7 +1129,7 @@ int run(int argc, char** argv) {
     lo.overrides.set("link_color", Value::makeString("#1a5fb4"));
     float zoom = 1.0f;
     double scroll = 0.0;
-    bool doBench = false, useTiles = true;
+    bool doBench = false, useTiles = true, reflow = false;
     int viewW = 1280, viewH = 900;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -954,6 +1157,8 @@ int run(int argc, char** argv) {
             else throw std::runtime_error("--notes needs end, section or none");
         } else if (a == "--compare-layout") {
             lo.compareLayout = true;
+        } else if (a == "--reflow") {
+            reflow = true;
         } else if (a == "--no-tiles") {
             useTiles = false;
         } else if (a == "--bench") {
@@ -990,15 +1195,21 @@ int run(int argc, char** argv) {
     View v;
     v.zoom = zoom;
     v.tiles = useTiles;
+    v.reflow = reflow;
     v.width = viewW;
     v.height = viewH;
     if (doBench) {
-        bench(doc, v);
+        bench(doc, v, lo);
         return 0;
     }
     Marks marks;
     marks.query = text::utf8ToUtf16(find);
     if (!snapshot.empty()) {
+        if (v.reflow) {
+            lo.widthPt = 0.0f;
+            lo.pageWidthPt = v.width / v.scale();
+            relayoutFull(doc, lo);
+        }
         v.scrollY = scroll;
         v.clamp(doc);
         if (!gotoName.empty()) {

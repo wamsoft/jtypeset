@@ -108,6 +108,8 @@ public:
     /// 連続モードで組む（ビューワー用。FlowLayouter::layoutContinuous。master の幅と余白で組み、高さは使わない）
     page::ContinuousDocument layoutContinuous(const page::PageMaster& master,
                                               const page::ContinuousOptions& copts = {});
+    /// 組むときに使うシェイピングのキャッシュ（layout / layoutContinuous で共有。幅を変えた組み直しで当たる）
+    inl::ShapeCache& shapeCache();
     page::PageSequence pageSequence() const;
 
     const block::Flow& flow() const;

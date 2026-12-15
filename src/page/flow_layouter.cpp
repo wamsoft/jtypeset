@@ -20,6 +20,17 @@
 
 namespace typeset::page {
 
+/// 連続モードのブロックの再開点（採番の状態）
+struct ContinuousResume {
+    std::vector<int> headingCounters;
+    int figureCount = 0;
+    int tableCount = 0;
+    int equationCount = 0;
+    int footnoteCount = 0;
+    size_t headings = 0;     ///< "heading:N" の N
+};
+
+
 namespace {
 
 constexpr float kEps = 0.01f;
@@ -190,6 +201,7 @@ public:
 
     std::vector<Page> run(int totalPagesHint);
     const RefInfo& collected() const { return collected_; }
+    void setShapeCache(std::shared_ptr<inl::ShapeCache> c) { layouter_.setShapeCache(std::move(c)); }
 
 private:
     font::FontSet& fonts_;
@@ -2425,7 +2437,31 @@ ContinuousDocument Flower::runContinuous(const ContinuousOptions& copts) {
     r0.area.h = kContinuousExtent;
     double pos = body.y;   // 上の余白
 
-    auto cut = [&](BlockResult::Kind kind, size_t index) {
+    // 範囲だけ組む: 前の結果の再開点から
+    const size_t endBlock = std::min(copts.endBlock, flow_.blocks.size());
+    const bool partial = copts.firstBlock > 0 || endBlock < flow_.blocks.size();
+    size_t startBlock = 0;
+    if (copts.firstBlock > 0 && copts.resumeFrom) {
+        for (const BlockResult& b : copts.resumeFrom->blocks) {
+            if (b.kind != BlockResult::Kind::Block || b.blockIndex != copts.firstBlock || !b.resume) continue;
+            const ContinuousResume& s = *b.resume;
+            headingCounters_ = s.headingCounters;
+            figureCount_ = s.figureCount;
+            tableCount_ = s.tableCount;
+            equationCount_ = s.equationCount;
+            footnoteCount_ = s.footnoteCount;
+            contHeadings_ = s.headings;
+            startBlock = copts.firstBlock;
+            pos = b.top;
+            // 前にブロックがある続きとして組む（文書の頭の扱いをしない）
+            r0.continuation = true;
+            pageHasContent_ = true;
+            break;
+        }
+    }
+
+    bool keep = true;   // いま組んでいるブロックを返すか（範囲の外は組むだけで捨てる）
+    auto cut = [&](BlockResult::Kind kind, size_t index, std::shared_ptr<const ContinuousResume> resume) {
         Region& reg = region();
         BlockResult br;
         br.kind = kind;
@@ -2436,6 +2472,7 @@ ContinuousDocument Flower::runContinuous(const ContinuousOptions& copts) {
         br.dl.page = Size{master().size.w, br.height};
         br.paragraphs = std::move(page().paragraphs);
         br.anchors = std::move(contAnchors_);
+        br.resume = std::move(resume);
         contAnchors_.clear();
         page().dl = dl::DisplayList{};
         page().dl.page = master().size;
@@ -2453,28 +2490,37 @@ ContinuousDocument Flower::runContinuous(const ContinuousOptions& copts) {
         reg.footnotes.clear();
         reg.continuation = true;
         pending_.reset();
-        doc.blocks.push_back(std::move(br));
+        if (keep) doc.blocks.push_back(std::move(br));
     };
 
-    for (size_t i = 0; i < flow_.blocks.size(); ++i) {
+    for (size_t i = startBlock; i < endBlock; ++i) {
         curBlockIndex_ = i;
+        keep = i >= copts.firstBlock;
         const block::Block& blk = flow_.blocks[i];
-        if (copts.notes == NotePlacement::Section && !contNotes_.empty()) {
+        if (!partial && copts.notes == NotePlacement::Section && !contNotes_.empty()) {
             const auto* h = std::get_if<block::HeadingBlock>(&blk);
             if (h && h->level <= copts.sectionLevel) {
                 placeNotesBlock();
-                cut(BlockResult::Kind::Notes, i);
+                cut(BlockResult::Kind::Notes, i, nullptr);
             }
         }
+        auto resume = std::make_shared<ContinuousResume>();
+        resume->headingCounters = headingCounters_;
+        resume->figureCount = figureCount_;
+        resume->tableCount = tableCount_;
+        resume->equationCount = equationCount_;
+        resume->footnoteCount = footnoteCount_;
+        resume->headings = contHeadings_;
         placeBlock(blk);
-        cut(BlockResult::Kind::Block, i);
+        cut(BlockResult::Kind::Block, i, std::move(resume));
     }
-    if (!contNotes_.empty()) {
+    keep = true;
+    if (!partial && !contNotes_.empty()) {
         curBlockIndex_ = flow_.blocks.size();
         placeNotesBlock();
-        cut(BlockResult::Kind::Notes, flow_.blocks.size());
+        cut(BlockResult::Kind::Notes, flow_.blocks.size(), nullptr);
     }
-    doc.height = pos + master().margin.bottom;
+    doc.height = pos + (partial ? 0.0 : master().margin.bottom);
     doc.pageSize = Size{master().size.w, static_cast<Pt>(doc.height)};
     cont_ = nullptr;
     return doc;
@@ -2559,6 +2605,7 @@ std::vector<Page> FlowLayouter::layout(const block::Flow& flow, const PageSequen
     const int maxPasses = multiPass ? 3 : 1;
     for (int pass = 0; pass < maxPasses; ++pass) {
         Flower flower(fonts_, flow, seq, opts, pass == 0 ? nullptr : &info);
+        flower.setShapeCache(shapeCache_);
         pages = flower.run(pass == 0 ? 0 : info.totalPages);
         const RefInfo& out = flower.collected();
         if (pass > 0 && out == info) break;
@@ -2583,6 +2630,7 @@ ContinuousDocument FlowLayouter::layoutContinuous(const block::Flow& flow, const
     o.drawGuides = false;
     const RefInfo info = prescanNumbers(flow, o);
     Flower flower(fonts_, flow, seq, o, &info);
+    flower.setShapeCache(shapeCache_);
     return flower.runContinuous(copts);
 }
 
