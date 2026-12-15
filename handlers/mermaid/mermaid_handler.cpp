@@ -81,19 +81,19 @@ public:
     float fontSize() const { return fs_; }
     float lineHeight() const { return fs_ * 1.25f; }
 
-    Size measure(const std::u16string& text) {
+    Size measure(const std::u16string& text, bool bold = false) {
         float w = 0.0f;
         const std::vector<std::u16string> lines = splitLines(text);
-        for (const std::u16string& l : lines) w = std::max(w, shape(l).advance);
+        for (const std::u16string& l : lines) w = std::max(w, shape(l, bold).advance);
         return Size{w, lineHeight() * static_cast<float>(lines.size())};
     }
 
-    void text(const std::u16string& s, Point center, Color color) {
+    void text(const std::u16string& s, Point center, Color color, bool bold = false) {
         const std::vector<std::u16string> lines = splitLines(s);
         const float total = lineHeight() * static_cast<float>(lines.size());
         for (size_t i = 0; i < lines.size(); ++i) {
             if (lines[i].empty()) continue;
-            const inl::ShapedText& st = shape(lines[i]);
+            const inl::ShapedText& st = shape(lines[i], bold);
             const float yc = center.y - total * 0.5f + lineHeight() * (static_cast<float>(i) + 0.5f);
             const float x0 = center.x - st.advance * 0.5f;
             auto txt = std::make_shared<const std::u16string>(lines[i]);
@@ -182,10 +182,13 @@ public:
     std::vector<std::shared_ptr<glyphware::Face>> faces;
 
 private:
-    const inl::ShapedText& shape(const std::u16string& s) {
-        auto it = cache_.find(s);
+    const inl::ShapedText& shape(const std::u16string& s, bool bold) {
+        const std::u16string key = (bold ? u"B" : u"R") + s;
+        auto it = cache_.find(key);
         if (it != cache_.end()) return it->second;
-        return cache_.emplace(s, inl::shapeText(s, style_, fonts_, WritingMode::HorizontalTb)).first->second;
+        TextStyle st = style_;
+        if (bold) st.font.weight = 700;
+        return cache_.emplace(key, inl::shapeText(s, st, fonts_, WritingMode::HorizontalTb)).first->second;
     }
 
     font::FontSet& fonts_;
@@ -299,29 +302,46 @@ void halfEllipse(Path& p, float cx, float cy, float rx, float ry, bool upper) {
 
 void drawNode(Canvas& cv, const FlowNode& node, const PlacedNode& pn, const Theme& th, float lw, float fs) {
     const Rect& b = pn.box;
+    const StyleProps& sp = node.paint;
+    const Color fill = sp.fill.value_or(th.nodeFill);
+    const Color stroke = sp.stroke.value_or(th.nodeStroke);
+    const Color textColor = sp.color.value_or(th.text);
+    const float w = sp.strokeWidth >= 0.0f ? lw * sp.strokeWidth : lw;
+    const bool dash = sp.dash == 1;
+    // 塗りと線（破線の指定があれば塗りの上に破線）
+    auto out = [&](const Path& path, std::optional<Color> f, std::optional<Color> st, float width) {
+        if (st && st->a == 0) st.reset();
+        if (f && f->a == 0) f.reset();
+        if (dash && st) {
+            if (f) cv.fillStroke(path, f, std::nullopt, width);
+            if (width > 0.0f) cv.dashed(path, *st, width, fs * 0.3f, fs * 0.2f);
+        } else {
+            cv.fillStroke(path, f, width > 0.0f ? st : std::nullopt, width);
+        }
+    };
     Point textCenter{b.x + b.w * 0.5f, b.y + b.h * 0.5f};
     Path p;
     switch (node.shape) {
     case NodeShape::Rect:
         p.addRect(b);
-        cv.fillStroke(p, th.nodeFill, th.nodeStroke, lw);
+        out(p, fill, stroke, w);
         break;
     case NodeShape::Round:
         roundRectPath(p, b, fs * 0.45f);
-        cv.fillStroke(p, th.nodeFill, th.nodeStroke, lw);
+        out(p, fill, stroke, w);
         break;
     case NodeShape::Stadium:
         roundRectPath(p, b, b.h * 0.5f);
-        cv.fillStroke(p, th.nodeFill, th.nodeStroke, lw);
+        out(p, fill, stroke, w);
         break;
     case NodeShape::Subroutine: {
         p.addRect(b);
-        cv.fillStroke(p, th.nodeFill, th.nodeStroke, lw);
+        out(p, fill, stroke, w);
         const float in = fs * 0.5f;
         Path q;
         q.addLine({b.x + in, b.y}, {b.x + in, b.bottom()});
         q.addLine({b.right() - in, b.y}, {b.right() - in, b.bottom()});
-        cv.fillStroke(q, std::nullopt, th.nodeStroke, lw);
+        out(q, std::nullopt, stroke, w);
         break;
     }
     case NodeShape::Cylinder: {
@@ -332,25 +352,25 @@ void drawNode(Canvas& cv, const FlowNode& node, const PlacedNode& pn, const Them
         p.lineTo(b.right(), b.bottom() - ry);
         halfEllipse(p, cx, b.bottom() - ry, rx, ry, false);
         p.close();
-        cv.fillStroke(p, th.nodeFill, th.nodeStroke, lw);
+        out(p, fill, stroke, w);
         Path rim;
         rim.moveTo(b.right(), b.y + ry);
         halfEllipse(rim, cx, b.y + ry, rx, ry, false);
-        cv.fillStroke(rim, std::nullopt, th.nodeStroke, lw);
+        out(rim, std::nullopt, stroke, w);
         textCenter.y += ry * 0.5f;
         break;
     }
     case NodeShape::Circle:
         p.addEllipse(b);
-        cv.fillStroke(p, th.nodeFill, th.nodeStroke, lw);
+        out(p, fill, stroke, w);
         break;
     case NodeShape::DoubleCircle: {
         p.addEllipse(b);
-        cv.fillStroke(p, th.nodeFill, th.nodeStroke, lw);
+        out(p, fill, stroke, w);
         const float g = fs * 0.3f;
         Path q;
         q.addEllipse(Rect{b.x + g, b.y + g, b.w - 2 * g, b.h - 2 * g});
-        cv.fillStroke(q, std::nullopt, th.nodeStroke, lw);
+        out(q, std::nullopt, stroke, w);
         break;
     }
     default: {
@@ -358,31 +378,53 @@ void drawNode(Canvas& cv, const FlowNode& node, const PlacedNode& pn, const Them
         p.moveTo(poly[0].x, poly[0].y);
         for (size_t k = 1; k < poly.size(); ++k) p.lineTo(poly[k].x, poly[k].y);
         p.close();
-        cv.fillStroke(p, th.nodeFill, th.nodeStroke, lw);
+        out(p, fill, stroke, w);
         if (node.shape == NodeShape::Flag) textCenter.x += b.h * 0.15f;
         break;
     }
     }
-    cv.text(node.label, textCenter, th.text);
+    cv.text(node.label, textCenter, textColor, sp.bold.value_or(false));
 }
 
 obj::ObjectResult renderFlowchart(Canvas& cv, const Flowchart& chart, const Theme& th) {
     const float fs = cv.fontSize();
     FlowLayoutOptions lo;
     lo.fontSize = fs;
-    const FlowLayout lay = layoutFlowchart(chart, [&](const std::u16string& s) { return cv.measure(s); }, lo);
+    // font-weight: bold のラベルは太字で測る（測る関数は文字列しか受け取らないので、文字列で引く）
+    std::vector<std::u16string> boldLabels;
+    for (const FlowNode& n : chart.nodes)
+        if (n.paint.bold.value_or(false)) boldLabels.push_back(n.label);
+    for (const FlowCluster& c : chart.clusters)
+        if (c.paint.bold.value_or(false)) boldLabels.push_back(c.label);
+    const FlowLayout lay = layoutFlowchart(
+        chart,
+        [&](const std::u16string& s) {
+            return cv.measure(s, std::find(boldLabels.begin(), boldLabels.end(), s) != boldLabels.end());
+        },
+        lo);
     const float lw = std::max(0.5f, fs * 0.08f);
+    auto visible = [](std::optional<Color> c) { return c && c->a == 0 ? std::optional<Color>() : c; };
 
     // subgraph の枠（親から先に描くので、子は親の上に重なる）
     for (size_t c = 0; c < chart.clusters.size(); ++c) {
         const PlacedCluster& pc = lay.clusters[c];
         if (pc.empty) continue;
+        const StyleProps& sp = chart.clusters[c].paint;
+        const float w = sp.strokeWidth >= 0.0f ? lw * sp.strokeWidth : lw;
+        const std::optional<Color> fill = visible(sp.fill.value_or(th.clusterFill));
+        const std::optional<Color> stroke = visible(sp.stroke.value_or(th.clusterStroke));
         Path p;
         p.addRect(pc.box);
-        cv.fillStroke(p, th.clusterFill, th.clusterStroke, lw);
+        if (sp.dash == 1 && stroke) {
+            if (fill) cv.fillStroke(p, fill, std::nullopt, w);
+            if (w > 0.0f) cv.dashed(p, *stroke, w, fs * 0.3f, fs * 0.2f);
+        } else {
+            cv.fillStroke(p, fill, w > 0.0f ? stroke : std::nullopt, w);
+        }
         if (!chart.clusters[c].label.empty())
             cv.text(chart.clusters[c].label,
-                    Point{pc.labelBox.x + pc.labelBox.w * 0.5f, pc.labelBox.y + pc.labelBox.h * 0.5f}, th.text);
+                    Point{pc.labelBox.x + pc.labelBox.w * 0.5f, pc.labelBox.y + pc.labelBox.h * 0.5f},
+                    sp.color.value_or(th.text), sp.bold.value_or(false));
     }
     for (size_t i = 0; i < chart.nodes.size(); ++i) drawNode(cv, chart.nodes[i], lay.nodes[i], th, lw, fs);
 
@@ -391,7 +433,12 @@ obj::ObjectResult renderFlowchart(Canvas& cv, const Flowchart& chart, const Them
         const FlowEdge& ed = chart.edges[e];
         const PlacedEdge& pe = lay.edges[e];
         if (ed.style == LineStyle::Invisible || pe.points.size() < 2) continue;
-        const float w = ed.style == LineStyle::Thick ? lw * 2.5f : lw * 1.2f;
+        const StyleProps& sp = ed.paint;
+        const Color color = sp.stroke.value_or(th.edge);
+        if (color.a == 0) continue;
+        const float w = sp.strokeWidth >= 0.0f ? lw * sp.strokeWidth
+                                               : (ed.style == LineStyle::Thick ? lw * 2.5f : lw * 1.2f);
+        const bool dotted = sp.dash >= 0 ? sp.dash == 1 : ed.style == LineStyle::Dotted;
         const float hs = ed.style == LineStyle::Thick ? headSize * 1.2f : headSize;
         std::vector<Point> pts = pe.points;
         const size_t n = pts.size();
@@ -406,16 +453,16 @@ obj::ObjectResult renderFlowchart(Canvas& cv, const Flowchart& chart, const Them
         };
         pull(pts[n - 1], pts[n - 2], dirEnd, headInset(ed.headEnd, hs));
         pull(pts[0], pts[1], dirStart, headInset(ed.headStart, hs));
-        cv.line(basisCurve(pts), th.edge, w, ed.style == LineStyle::Dotted);
-        drawHead(cv, ed.headEnd, tipEnd, dirEnd, hs, th.edge, lw);
-        drawHead(cv, ed.headStart, tipStart, dirStart, hs, th.edge, lw);
+        cv.line(basisCurve(pts), color, w, dotted);
+        drawHead(cv, ed.headEnd, tipEnd, dirEnd, hs, color, lw);
+        drawHead(cv, ed.headStart, tipStart, dirStart, hs, color, lw);
     }
     for (size_t e = 0; e < chart.edges.size(); ++e) {
         const PlacedEdge& pe = lay.edges[e];
         if (!pe.hasLabel) continue;
         cv.rect(pe.labelBox, th.labelBg);
         cv.text(chart.edges[e].label, Point{pe.labelBox.x + pe.labelBox.w * 0.5f, pe.labelBox.y + pe.labelBox.h * 0.5f},
-                th.text);
+                chart.edges[e].paint.color.value_or(th.text));
     }
     return obj::makeResult(lay.size, 0.0f, std::move(cv.items));
 }

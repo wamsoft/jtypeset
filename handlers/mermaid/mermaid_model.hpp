@@ -2,6 +2,8 @@
 #define TYPESET_HANDLERS_MERMAID_MODEL_HPP
 
 #include <functional>
+#include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -21,6 +23,29 @@ using MeasureFn = std::function<Size(const std::u16string& text)>;
 
 /// ラベルを行に分ける（<br> / <br/> / <br /> と改行文字）。前後の空白は落とす
 std::vector<std::u16string> splitLines(const std::u16string& text);
+
+/// classDef / style / linkStyle の指定のうち描画に効くもの（mermaid の CSS の一部）
+struct StyleProps {
+    std::optional<Color> fill, stroke, color;   ///< color は文字の色。none / transparent は透明
+    float strokeWidth = -1.0f;  ///< px（mermaid の 16px の文字を基準にした値。<0 は未指定）
+    int dash = -1;              ///< stroke-dasharray: -1 未指定、0 実線、1 破線
+    std::optional<bool> bold;   ///< font-weight
+    bool empty() const { return !fill && !stroke && !color && strokeWidth < 0 && dash < 0 && !bold; }
+    /// o で指定された項目だけ上書きする
+    void merge(const StyleProps& o) {
+        if (o.fill) fill = o.fill;
+        if (o.stroke) stroke = o.stroke;
+        if (o.color) color = o.color;
+        if (o.strokeWidth >= 0) strokeWidth = o.strokeWidth;
+        if (o.dash >= 0) dash = o.dash;
+        if (o.bold) bold = o.bold;
+    }
+};
+
+/// "fill:#f9f,stroke:#333,stroke-width:4px" を読む（知らない項目・読めない値は無視）
+StyleProps parseStyleProps(const std::u16string& text);
+/// CSS の色（#rgb / #rgba / #rrggbb / #rrggbbaa / rgb() / rgba() / 名前）。読めなければ nullopt
+std::optional<Color> parseCssColor(const std::u16string& text);
 
 //------------------------------------------------------------------------------
 // flowchart
@@ -54,6 +79,8 @@ struct FlowNode {
     NodeShape shape = NodeShape::Rect;
     bool shaped = false;    ///< 形・ラベルを書いて定義した（id だけの参照でない）
     int cluster = -1;       ///< 直接属する subgraph（FlowCluster の番号。-1 = 最上位）
+    std::vector<std::u16string> classes;    ///< `:::name` と `class id name`（書いた順）
+    StyleProps paint;       ///< 解決した見た目（classDef default → classes → style の順に重ねる）
 };
 
 /// subgraph（入れ子可）
@@ -61,6 +88,9 @@ struct FlowCluster {
     std::u16string id;
     std::u16string label;
     int parent = -1;        ///< 親の subgraph（-1 = 最上位）
+    std::optional<FlowDir> dir; ///< subgraph の中の direction
+    std::vector<std::u16string> classes;
+    StyleProps paint;
 };
 
 struct FlowEdge {
@@ -73,6 +103,7 @@ struct FlowEdge {
     /// subgraph への線（`A --> sub1`）。そのときの from / to は層割り当てに使う代表のノード（subgraph の最初のノード）で、
     /// 線は subgraph の枠で切る
     int fromCluster = -1, toCluster = -1;
+    StyleProps paint;       ///< linkStyle
 };
 
 struct Flowchart {
@@ -80,6 +111,7 @@ struct Flowchart {
     std::vector<FlowNode> nodes;
     std::vector<FlowEdge> edges;
     std::vector<FlowCluster> clusters;
+    std::map<std::u16string, StyleProps> classDefs;
 };
 
 /// flowchart / graph を解析する。失敗なら false と error（行番号つき）
