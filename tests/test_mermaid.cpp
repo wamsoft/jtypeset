@@ -497,3 +497,74 @@ TEST_CASE("mermaid: subgraph をハンドラで描く（フォントがあれば
             if (p->fill) ++fills;
     CHECK(fills >= 4);   // 枠 + ノード 3 つ
 }
+
+TEST_CASE("mermaid: classDef / class / style / linkStyle") {
+    CHECK(parseCssColor(u"#f9f") == Color{0xFF, 0x99, 0xFF, 255});
+    CHECK(parseCssColor(u"#12345678") == Color{0x12, 0x34, 0x56, 0x78});
+    CHECK(parseCssColor(u"rgb(10, 20, 30)") == Color{10, 20, 30, 255});
+    CHECK(parseCssColor(u"rgba(10,20,30,0.5)")->a == 128);
+    CHECK(parseCssColor(u"Red") == Color{255, 0, 0, 255});
+    CHECK(parseCssColor(u"none")->a == 0);
+    CHECK_FALSE(parseCssColor(u"#12").has_value());
+    CHECK_FALSE(parseCssColor(u"nosuchcolor").has_value());
+
+    Flowchart c;
+    std::string err;
+    REQUIRE(parseFlowchart(u"graph TD\n"
+                           u"  A:::warn --> B\n"
+                           u"  B --> C\n"
+                           u"  subgraph S [枠]\n"
+                           u"    D\n"
+                           u"  end\n"
+                           u"  C --> D\n"
+                           u"  classDef warn fill:#f96,stroke:#333,stroke-width:4px,color:#fff\n"
+                           u"  classDef default fill:#eee\n"
+                           u"  classDef hot,cold font-weight:bold\n"
+                           u"  class B,C hot\n"
+                           u"  style C fill:rgb(0,128,0),stroke-dasharray: 5 5\n"
+                           u"  style S fill:none,stroke:red\n"
+                           u"  linkStyle 1 stroke:#00f,stroke-width:2px,color:blue\n"
+                           u"  linkStyle default stroke:gray\n",
+                           c, err));
+    auto node = [&](const char16_t* id) -> const FlowNode& {
+        for (const FlowNode& n : c.nodes)
+            if (n.id == id) return n;
+        FAIL("no node");
+        return c.nodes[0];
+    };
+    const FlowNode& a = node(u"A");
+    CHECK(a.paint.fill == Color{0xFF, 0x99, 0x66, 255});   // warn が default より後に重なる
+    CHECK(a.paint.strokeWidth == doctest::Approx(4.0f));
+    CHECK(a.paint.color == Color{255, 255, 255, 255});
+    const FlowNode& b = node(u"B");
+    CHECK(b.paint.fill == Color{0xEE, 0xEE, 0xEE, 255});
+    CHECK(b.paint.bold.value_or(false));
+    const FlowNode& cc = node(u"C");
+    CHECK(cc.paint.fill == Color{0, 128, 0, 255});        // style が class より強い
+    CHECK(cc.paint.dash == 1);
+    REQUIRE(c.clusters.size() == 1);
+    CHECK(c.clusters[0].paint.fill->a == 0);
+    CHECK(c.clusters[0].paint.stroke == Color{255, 0, 0, 255});
+    REQUIRE(c.edges.size() == 3);
+    CHECK(c.edges[0].paint.stroke == Color{128, 128, 128, 255});
+    CHECK(c.edges[1].paint.stroke == Color{0, 0, 255, 255});
+    CHECK(c.edges[1].paint.strokeWidth == doctest::Approx(2.0f));
+    CHECK(c.edges[1].paint.color == Color{0, 0, 255, 255});
+
+    // 描画で色が出る（フォントがあれば）
+    font::FontSet fonts;
+    if (!fonts.loadFile("data/NotoSansJP-Regular.otf", "sans-ja")) return;
+    handlers::MermaidOptions mo;
+    mo.family = {"sans-ja"};
+    const obj::ObjectResult r = handlers::renderMermaid(
+        fonts, u"graph LR\nA:::w --> B\nclassDef w fill:#ff0000\nlinkStyle 0 stroke:#0000ff\n", 10.0f, mo);
+    REQUIRE(r.ok());
+    bool redFill = false, blueLine = false;
+    for (const dl::Item& it : r.items)
+        if (const auto* p = std::get_if<dl::PathItem>(&it)) {
+            if (p->fill && p->fill->color == Color{255, 0, 0, 255}) redFill = true;
+            if (p->stroke && p->stroke->color.color == Color{0, 0, 255, 255}) blueLine = true;
+        }
+    CHECK(redFill);
+    CHECK(blueLine);
+}
