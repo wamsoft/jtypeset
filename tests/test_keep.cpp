@@ -319,3 +319,55 @@ TEST_CASE("keepWithNext: heading + figure taller than the region does not create
         }
     }
 }
+
+TEST_CASE("image: a figure larger than the region shrinks to fit with its caption and heading") {
+    // 段に合わせて縮めるとき、キャプションと保留中の見出しの分も除く。見出しだけのページを作らず、
+    // キャプションが段からはみ出さない
+    Fixture fx;
+    if (!fx.ok()) { MESSAGE("fonts not found; skipping"); return; }
+    constexpr Pt kCaption = 8.0f;
+    for (WritingMode wm : {WritingMode::HorizontalTb, WritingMode::VerticalRl}) {
+        page::PageSequence seq;
+        seq.master.size = Size{220, 220};
+        seq.master.margin = page::Margins{20, 20, 20, 20};
+        seq.master.writingMode = wm;
+        const Rect body = seq.master.bodyRect(1);
+        for (int fill = 0; fill < 12; ++fill) {
+            CAPTURE(static_cast<int>(wm));
+            CAPTURE(fill);
+            block::Flow flow;
+            for (int i = 0; i < fill; ++i) {
+                flow.addParagraph(inl::Paragraph::plain(u"埋め草の段落。", fx.style(kFill)));
+            }
+            flow.addHeading(inl::Paragraph::plain(u"見出し", fx.style(kH1)), 1);
+            block::ImageBlock img;
+            std::vector<uint8_t> px(40 * 40 * 4, 200);
+            img.image = image::fromRgba(40, 40, px.data());
+            img.size = Size{400, 400};
+            img.caption = inl::Paragraph::plain(u"図のキャプション", fx.style(kCaption));
+            flow.addImage(img);
+
+            page::FlowLayouter layouter(fx.fonts);
+            const auto pages = layouter.layout(flow, seq);
+            const auto h1 = findGlyphs(pages, kH1);
+            const auto cap = findGlyphs(pages, kCaption);
+            const auto im = findNext(pages, Next::Image);
+            REQUIRE(h1.has_value());
+            REQUIRE(cap.has_value());
+            REQUIRE(im.has_value());
+            CHECK(h1->page == im->page);
+            CHECK(cap->page == im->page);
+            // キャプションのグリフが版面の中
+            for (const dl::Item& item : pages[cap->page].dl.items) {
+                const auto* run = std::get_if<dl::GlyphRun>(&item);
+                if (!run || std::abs(run->size - kCaption) > 0.01f) continue;
+                for (const auto& g : run->glyphs) {
+                    CHECK(g.pos.x >= body.x - kCaption);
+                    CHECK(g.pos.x <= body.right() + kCaption);
+                    CHECK(g.pos.y >= body.y - kCaption);
+                    CHECK(g.pos.y <= body.bottom() + kCaption);
+                }
+            }
+        }
+    }
+}
