@@ -148,6 +148,53 @@ ClassBoxMetrics classBoxMetrics(const ClassNode& n, const MeasureFn& measure, co
 /// 層状配置に渡す Flowchart にする（番号は ClassNode / ClassNamespace と同じ）
 Flowchart classToFlowchart(const ClassDiagram& d, const MeasureFn& measure, const MeasureFn& measureBold, float fontSize);
 
+//------------------------------------------------------------------------------
+// erDiagram（Flowchart に写して組む）
+//------------------------------------------------------------------------------
+
+enum class ErCard { ZeroOrOne, ExactlyOne, ZeroOrMore, OneOrMore };
+
+struct ErAttribute {
+    std::u16string type, name, keys, comment;   ///< keys は "PK, FK" のまま
+};
+
+struct ErEntity {
+    std::u16string id;
+    std::u16string label;       ///< 別名（`p[Person]`）。無ければ id
+    std::vector<ErAttribute> attributes;
+    std::vector<std::u16string> classes;
+};
+
+struct ErRelation {
+    int from = 0, to = 0;       ///< 左に書いた方が from
+    ErCard cardFrom = ErCard::ExactlyOne, cardTo = ErCard::ExactlyOne;
+    bool identifying = true;    ///< `--`（`..` は false で破線）
+    std::u16string label;
+};
+
+struct ErDiagram {
+    FlowDir dir = FlowDir::TB;
+    std::vector<ErEntity> entities;
+    std::vector<ErRelation> relations;
+    std::map<std::u16string, StyleProps> classDefs;
+    std::map<std::u16string, StyleProps> styles;
+};
+
+bool parseEr(const std::u16string& src, ErDiagram& out, std::string& error);
+
+/// エンティティの箱の寸法（列は 型 / 名前 / キー / 注釈。使わない列は幅 0）
+struct ErBoxMetrics {
+    float headerH = 0.0f;
+    std::vector<float> rowH;
+    float colW[4] = {0, 0, 0, 0};
+    float padX = 0.0f;
+    Size size;
+};
+ErBoxMetrics erBoxMetrics(const ErEntity& e, const MeasureFn& measure, const MeasureFn& measureBold, float fontSize);
+
+/// 層状配置に渡す Flowchart にする（番号は ErEntity と同じ）
+Flowchart erToFlowchart(const ErDiagram& d, const MeasureFn& measure, const MeasureFn& measureBold, float fontSize);
+
 } // namespace typeset::handlers::mermaid
 
 #endif

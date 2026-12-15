@@ -832,3 +832,56 @@ TEST_CASE("mermaid: classDiagram") {
     CHECK_FALSE(parseClass(u"classDiagram\nclass A {\n+x\n", bad, err));
     CHECK(diagramKind(u"classDiagram\n") == "class");
 }
+
+TEST_CASE("mermaid: erDiagram") {
+    ErDiagram d;
+    std::string err;
+    REQUIRE(parseEr(u"erDiagram\n"
+                    u"  顧客 ||--o{ 注文 : する\n"
+                    u"  注文 ||--|{ LINE-ITEM : \"含む\"\n"
+                    u"  顧客 }|..|{ 配送先 : 使う\n"
+                    u"  p[人] |o--o| 顧客 : なる\n"
+                    u"  顧客 {\n"
+                    u"    string 名前 PK \"主キー\"\n"
+                    u"    string 住所\n"
+                    u"    int 店 FK\n"
+                    u"  }\n"
+                    u"  注文 {\n"
+                    u"    int 番号 PK\n"
+                    u"  }\n",
+                    d, err));
+    REQUIRE(d.entities.size() == 5);
+    CHECK(d.entities[2].id == u"LINE-ITEM");
+    CHECK(d.entities[4].label == u"人");
+    REQUIRE(d.relations.size() == 4);
+    CHECK(d.relations[0].cardFrom == ErCard::ExactlyOne);
+    CHECK(d.relations[0].cardTo == ErCard::ZeroOrMore);
+    CHECK(d.relations[0].label == u"する");
+    CHECK(d.relations[1].cardTo == ErCard::OneOrMore);
+    CHECK(d.relations[1].label == u"含む");
+    CHECK(d.relations[2].cardFrom == ErCard::OneOrMore);
+    CHECK_FALSE(d.relations[2].identifying);
+    CHECK(d.relations[3].cardFrom == ErCard::ZeroOrOne);
+    CHECK(d.relations[3].cardTo == ErCard::ZeroOrOne);
+    REQUIRE(d.entities[0].attributes.size() == 3);
+    CHECK(d.entities[0].attributes[0].keys == u"PK");
+    CHECK(d.entities[0].attributes[0].comment == u"主キー");
+    CHECK(d.entities[0].attributes[2].keys == u"FK");
+
+    const ErBoxMetrics m = erBoxMetrics(d.entities[0], fixedMeasure, fixedMeasure, 10.0f);
+    float tw = 0.0f;
+    for (float w : m.colW)
+        if (w > 0.0f) tw += w + 2 * m.padX;
+    CHECK(tw == doctest::Approx(m.size.w));     // 表は箱の幅
+    float h = m.headerH;
+    for (float r : m.rowH) h += r;
+    CHECK(h == doctest::Approx(m.size.h));
+    const Flowchart f = erToFlowchart(d, fixedMeasure, fixedMeasure, 10.0f);
+    const FlowLayout lay = layoutFlowchart(f, fixedMeasure, FlowLayoutOptions{10.0f});
+    checkFlowLayout(f, lay);
+
+    ErDiagram bad;
+    CHECK_FALSE(parseEr(u"erDiagram\nA {\nstring\n}\n", bad, err));
+    CHECK_FALSE(parseEr(u"erDiagram\nA {\n", bad, err));
+    CHECK(diagramKind(u"erDiagram\n") == "er");
+}

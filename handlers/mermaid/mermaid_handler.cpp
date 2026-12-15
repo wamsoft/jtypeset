@@ -183,10 +183,15 @@ FlowLayout mermaid::drawGraph(Canvas& cv, const Flowchart& chart, const Theme& t
         };
         if (hooks.edgeEnds) {
             // 端の印は呼び出し側が描く（戻り値は線を縮める距離 {始点側, 終点側}）
+            // 印は線の上に重ねる（白抜きの印が線を隠すように）
+            const size_t mark = cv.items.size();
             const std::pair<float, float> inset = hooks.edgeEnds(e, tipStart, dirStart, tipEnd, dirEnd, color, lw);
+            std::vector<dl::Item> marks(cv.items.begin() + static_cast<std::ptrdiff_t>(mark), cv.items.end());
+            cv.items.resize(mark);
             pull(pts[n - 1], pts[n - 2], dirEnd, inset.second);
             pull(pts[0], pts[1], dirStart, inset.first);
             cv.line(basisCurve(pts), color, w, dotted);
+            cv.items.insert(cv.items.end(), marks.begin(), marks.end());
             continue;
         }
         pull(pts[n - 1], pts[n - 2], dirEnd, headInset(ed.headEnd, hs));
@@ -391,6 +396,10 @@ obj::ObjectResult parseAndRender(const std::u16string& source, Canvas* cv, const
         ClassDiagram d;
         run(d, parseClass, renderClass);
         if (error.empty() && d.nodes.empty()) error = "no classes";
+    } else if (kind == "er") {
+        ErDiagram d;
+        run(d, parseEr, renderEr);
+        if (error.empty() && d.entities.empty()) error = "no entities";
     } else {
         error = "unsupported diagram type";
     }
