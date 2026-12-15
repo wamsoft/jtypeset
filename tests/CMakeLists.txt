@@ -11,6 +11,7 @@ add_executable(typeset_tests
     test_keep.cpp
     test_continuous.cpp
     test_view.cpp
+    test_document_text.cpp
 )
 target_link_libraries(typeset_tests PRIVATE typeset doctest::doctest)
 target_include_directories(typeset_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)

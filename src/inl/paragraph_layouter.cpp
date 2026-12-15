@@ -311,7 +311,16 @@ ParagraphFragment ParagraphLayouter::layoutOnce(const Paragraph& para, WritingMo
     std::vector<std::shared_ptr<const dl::Image>> images;
     std::vector<Size> imageSizes;
     std::vector<std::shared_ptr<const obj::ObjectResult>> objects;
+    size_t runPos = 0;
     for (const InlineRun& r : para.runs) {
+        if (!r.link.empty()) {
+            if (!frag.links.empty() && frag.links.back().href == r.link && frag.links.back().end == runPos) {
+                frag.links.back().end = runPos + r.text.size();
+            } else {
+                frag.links.push_back(LinkSpan{runPos, runPos + r.text.size(), r.link});
+            }
+        }
+        runPos += r.text.size();
         frag.styles.push_back(r.style);
         images.push_back(r.image);
         imageSizes.push_back(r.imageSize);

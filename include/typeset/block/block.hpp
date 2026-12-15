@@ -35,6 +35,8 @@ struct BlockStyle {
 
     /// 相互参照のラベル。本文の `{ref:ラベル}` が番号（見出し・図・表）、`{page:ラベル}` がページ番号になる
     std::string label;
+    /// 文書内リンクの名前（label のほかに。Markdown の見出しの slug など）。連続モードで BlockResult::anchors に載る
+    std::vector<std::string> anchors;
 
     /// 背景（段落・コードブロック用）。padding は背景の内側の余白（行送り方向）
     std::optional<Color> background;
