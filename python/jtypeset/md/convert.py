@@ -193,6 +193,42 @@ def parse_margins(spec: Any, default_mm: float) -> Any:
     return ts.Margins(g("top"), g("bottom"), g("inner"), g("outer"))
 
 
+_PLAIN_TOKEN_STYLE: Dict[str, Any] = {"color": None, "bold": False, "italic": False}
+
+
+def _token_style(style: Any, ttype: Any) -> Dict[str, Any]:
+    """Pygments のスタイルからトークン型の書式を引く。スタイルが知らない型でも落ちない。
+
+    Style.style_for_token は、スタイルのクラスを作った時点で存在したトークン型しか引けない。
+    lexer が後から作る型（YAML の Token.Literal.Scalar.Plain など）は KeyError になるので、
+    親の型をたどってスタイルが知っている型を探す。それでも引けなければ単色にする"""
+    t = ttype
+    while t is not None:
+        try:
+            if style.styles_token(t):
+                return style.style_for_token(t)
+        except Exception:
+            break
+        t = getattr(t, "parent", None)
+    return _PLAIN_TOKEN_STYLE
+
+
+def _parse_hex_color(value: Any) -> Optional[Tuple[int, int, int]]:
+    """Pygments の色（'rrggbb'。'#' 付きや 'rgb' も受ける）を (r, g, b) にする。読めなければ None"""
+    if not value or not isinstance(value, str):
+        return None
+    s = value.lstrip("#")
+    if len(s) == 3:
+        s = "".join(ch * 2 for ch in s)
+    if len(s) != 6:
+        return None
+    try:
+        c = int(s, 16)
+    except ValueError:
+        return None
+    return ((c >> 16) & 255, (c >> 8) & 255, c & 255)
+
+
 def make_markdown() -> MarkdownIt:
     md = MarkdownIt("commonmark", {"typographer": False, "html": True})
     md.enable(["table", "strikethrough"])
@@ -704,10 +740,10 @@ class Converter:
             if not value:
                 continue
             st = self.mono.copy()
-            info = style.style_for_token(ttype)
-            if info.get("color"):
-                c = int(info["color"], 16)
-                st.fill = ts.Color((c >> 16) & 255, (c >> 8) & 255, c & 255, 255)
+            info = _token_style(style, ttype)
+            color = _parse_hex_color(info.get("color"))
+            if color is not None:
+                st.fill = ts.Color(color[0], color[1], color[2], 255)
             if info.get("bold"):
                 st.font.weight = 700
             if info.get("italic"):
