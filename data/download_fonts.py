@@ -76,16 +76,16 @@ FONTS = [
         "https://github.com/notofonts/latin-greek-cyrillic/releases/download/NotoSans-v2.015/NotoSans-v2.015.zip",
         "NotoSans/unhinted/variable-ttf/NotoSans[wdth,wght].ttf",
     ),
-    # カラー絵文字（CBDT ビットマップ）。絵文字のフォールバック用
+    # カラー絵文字（CBDT ビットマップ）。絵文字のフォールバック用。noto-emoji は 2D/fonts/ に移ったのでタグに固定する
     (
         "NotoColorEmoji.ttf",
-        "https://github.com/googlefonts/noto-emoji/raw/main/fonts/NotoColorEmoji.ttf",
+        "https://github.com/googlefonts/noto-emoji/raw/v2026-09-24-unicode18_0/2D/fonts/NotoColorEmoji.ttf",
         None,
     ),
     # カラー絵文字（COLR v1 のベクター版）。PDF / SVG ではこちらの方が軽くきれい
     (
         "Noto-COLRv1.ttf",
-        "https://github.com/googlefonts/noto-emoji/raw/main/fonts/Noto-COLRv1.ttf",
+        "https://github.com/googlefonts/noto-emoji/raw/v2026-09-24-unicode18_0/2D/fonts/Noto-COLRv1.ttf",
         None,
     ),
 ]
