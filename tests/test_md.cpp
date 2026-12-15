@@ -307,3 +307,98 @@ TEST_CASE("md: コードブロックの色付けは highlight で切り替える
         CHECK(paras[0]->para.runs.size() == 1);
     }
 }
+
+TEST_CASE("md: ブロックと入力の行範囲") {
+    // 行 0〜2: front matter、4: 見出し、6〜7: 段落、9〜12: コード、14: 罫線、16〜18: $$ の数式、20〜21: 表、22: キャプション
+    const std::string md =
+        "---\n"              // 0
+        "toc: false\n"       // 1
+        "---\n"              // 2
+        "\n"                 // 3
+        "# 見出し\n"         // 4
+        "\n"                 // 5
+        "一行目\n"           // 6
+        "二行目\n"           // 7
+        "\n"                 // 8
+        "```cpp\n"           // 9
+        "int a;\n"           // 10
+        "int b;\n"           // 11
+        "```\n"              // 12
+        "\n"                 // 13
+        "---\n"              // 14
+        "\n"                 // 15
+        "$$\n"               // 16
+        "a+b\n"              // 17
+        "$$\n"               // 18
+        "\n"                 // 19
+        "| a | b |\n"        // 20
+        "|---|---|\n"        // 21
+        "| 1 | 2 |\n"        // 22
+        "\n"                 // 23
+        "表: キャプション\n" // 24
+        "\n"                 // 25
+        "末尾[^1]\n"         // 26
+        "\n"                 // 27
+        "[^1]: 注\n";        // 28
+
+    // 木の行範囲
+    const ParsedDocument doc = parseMarkdown(md);
+    // 見出し・段落・コード・罫線・数式（fence にしたもの）・表・キャプションの段落・末尾の段落
+    REQUIRE(doc.root.children.size() == 8);
+    const std::vector<std::pair<int, int>> want = {{4, 5}, {6, 8}, {10, 12}, {-1, -1}, {17, 18}, {20, 23}, {24, 25}, {26, 27}};
+    for (size_t i = 0; i < want.size(); ++i) {
+        CAPTURE(i);
+        CHECK(doc.root.children[i].lineBegin == want[i].first);
+        CHECK(doc.root.children[i].lineEnd == want[i].second);
+    }
+    CHECK_FALSE(doc.footnotes.at("1").hasLines());
+
+    if (!haveFonts()) return;
+    Converter conv;
+    const block::Flow& flow = conv.convert(md);
+    const auto& src = conv.sourceRanges();
+    REQUIRE(src.size() == flow.blocks.size());
+    // 単調（前のブロックの始め <= 次の始め）、どれも有効
+    for (size_t i = 0; i < src.size(); ++i) {
+        CHECK(src[i].valid());
+        CHECK(src[i].begin <= src[i].end);
+        if (i) CHECK(src[i - 1].begin <= src[i].begin);
+    }
+    auto rangeOf = [&](auto pred) -> SourceRange {
+        for (size_t i = 0; i < flow.blocks.size(); ++i)
+            if (pred(flow.blocks[i])) return src[i];
+        return {};
+    };
+    const SourceRange h = rangeOf([](const block::Block& b) { return std::holds_alternative<block::HeadingBlock>(b); });
+    CHECK(h.begin == 4);
+    CHECK(h.end == 5);
+    const SourceRange para = rangeOf([](const block::Block& b) {
+        const auto* p = std::get_if<block::ParagraphBlock>(&b);
+        return p && text8(p->para).rfind("一行目", 0) == 0;
+    });
+    CHECK(para.begin == 6);
+    CHECK(para.end == 8);
+    const SourceRange code = rangeOf([](const block::Block& b) {
+        const auto* p = std::get_if<block::ParagraphBlock>(&b);
+        return p && text8(p->para).rfind("int a;", 0) == 0;
+    });
+    CHECK(code.begin == 10);
+    CHECK(code.end == 12);
+    const SourceRange rule = rangeOf([](const block::Block& b) { return std::holds_alternative<block::RuleBlock>(b); });
+    CHECK(rule.begin <= 14);
+    CHECK(rule.end > 14);
+    const SourceRange math = rangeOf([](const block::Block& b) { return std::holds_alternative<block::ObjectBlock>(b); });
+    if (math.valid()) {   // 数式のハンドラがあるビルドだけ
+        CHECK(math.begin >= 16);
+        CHECK(math.end <= 19);
+    }
+    const SourceRange table = rangeOf([](const block::Block& b) { return std::holds_alternative<block::TableBlock>(b); });
+    CHECK(table.begin == 20);
+    CHECK(table.end == 25);   // キャプションの段落まで
+    const SourceRange last = rangeOf([](const block::Block& b) {
+        const auto* p = std::get_if<block::ParagraphBlock>(&b);
+        return p && text8(p->para).rfind("末尾", 0) == 0;
+    });
+    CHECK(last.begin == 26);
+    CHECK(last.end == 27);
+}

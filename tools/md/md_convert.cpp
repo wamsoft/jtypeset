@@ -385,6 +385,7 @@ struct Converter::Impl {
     std::vector<std::string> warnings;
     block::Flow flow;
     ParsedDocument doc;
+    std::vector<SourceRange> sources;   ///< flow.blocks と同じ並びの行範囲
     std::unique_ptr<text::HyphenationDictionary> hyphenation;
 
     TextStyle body, mono, small;
@@ -643,7 +644,9 @@ struct Converter::Impl {
 
         titleBlock();
         if (opts.toc) addToc();
+        sources.clear();
         blocks(doc.root.children);
+        fillSourceGaps();
     }
 
     void addWarnings(const std::vector<std::string>& w) {
@@ -699,8 +702,55 @@ struct Converter::Impl {
 
     // ---- ブロック ----
 
+    /// ここまでに足したブロックのうち範囲の無いものに n の範囲を付ける（内側で付けたものはそのまま）
+    void markSource(size_t from, int begin, int end) {
+        if (sources.size() < flow.blocks.size()) sources.resize(flow.blocks.size());
+        if (begin < 0) return;
+        for (size_t k = from; k < sources.size(); ++k)
+            if (!sources[k].valid()) sources[k] = SourceRange{begin, end};
+    }
+
+    /// 範囲の無いブロックを前後の間にする
+    void fillSourceGaps() {
+        sources.resize(flow.blocks.size());
+        const int total = doc.root.hasLines() ? doc.root.lineEnd : 0;
+        int prevEnd = 0;
+        for (size_t k = 0; k < sources.size(); ++k) {
+            if (sources[k].valid()) {
+                prevEnd = std::max(prevEnd, sources[k].end);
+                continue;
+            }
+            int next = std::max(total, prevEnd);
+            for (size_t m = k + 1; m < sources.size(); ++m)
+                if (sources[m].valid()) {
+                    next = sources[m].begin;
+                    break;
+                }
+            sources[k] = SourceRange{prevEnd, std::max(prevEnd, next)};
+        }
+    }
+
     void blocks(const std::vector<Node>& nodes) {
         for (size_t i = 0; i < nodes.size(); ++i) {
+            const Node& n = nodes[i];
+            const size_t from = flow.blocks.size();
+            markSource(from, -1, -1);
+            const size_t at = i;
+            blockNode(nodes, i);
+            int b = n.lineBegin, e = n.lineEnd;
+            for (size_t k = at + 1; k <= i; ++k) {   // キャプションに使った次の段落も含める
+                if (nodes[k].hasLines()) {
+                    b = b < 0 ? nodes[k].lineBegin : std::min(b, nodes[k].lineBegin);
+                    e = std::max(e, nodes[k].lineEnd);
+                }
+            }
+            markSource(from, b, e);
+        }
+    }
+
+    /// nodes[i] を組む（次のノードも使ったら i を進める）
+    void blockNode(const std::vector<Node>& nodes, size_t& i) {
+        {
             const Node& n = nodes[i];
             switch (n.kind) {
             case NodeKind::Heading: heading(n); break;
@@ -1437,6 +1487,7 @@ const Options& Converter::options() const { return impl_->opts; }
 font::FontSet& Converter::fonts() { return impl_->fonts; }
 obj::ObjectRegistry* Converter::registry() { return impl_->registry.get(); }
 const std::vector<std::string>& Converter::warnings() const { return impl_->warnings; }
+const std::vector<SourceRange>& Converter::sourceRanges() const { return impl_->sources; }
 
 // ------------------------------------------------------------------------------
 // 入口
