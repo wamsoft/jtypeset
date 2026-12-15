@@ -664,3 +664,83 @@ TEST_CASE("mermaid: pie") {
         CHECK_FALSE(overlaps(L.titleBox, L.legendText[k]));
     }
 }
+
+TEST_CASE("mermaid: stateDiagram") {
+    StateDiagram d;
+    std::string err;
+    REQUIRE(parseState(u"stateDiagram-v2\n"
+                       u"  [*] --> 待機\n"
+                       u"  待機 --> 実行 : 開始\n"
+                       u"  state 実行 {\n"
+                       u"    direction LR\n"
+                       u"    [*] --> 読む\n"
+                       u"    読む --> 書く\n"
+                       u"    書く --> [*]\n"
+                       u"  }\n"
+                       u"  実行 --> 判定\n"
+                       u"  state 判定 <<choice>>\n"
+                       u"  判定 --> 待機 : 続ける\n"
+                       u"  判定 --> 分ける : 並行\n"
+                       u"  state 分ける <<fork>>\n"
+                       u"  分ける --> A\n"
+                       u"  分ける --> B\n"
+                       u"  state \"長い名前の状態\" as A\n"
+                       u"  B : 説明の 1 行目\n"
+                       u"  B : 説明の 2 行目\n"
+                       u"  A --> 合流\n"
+                       u"  B --> 合流\n"
+                       u"  state 合流 <<join>>\n"
+                       u"  合流 --> [*]\n"
+                       u"  note right of 待機 : 最初の状態\n"
+                       u"  note left of B\n"
+                       u"    複数行の\n"
+                       u"    注記\n"
+                       u"  end note\n"
+                       u"  classDef bad fill:#f00\n"
+                       u"  class A bad\n",
+                       d, err));
+    REQUIRE(d.composites.size() == 1);
+    CHECK(d.composites[0].dir == FlowDir::LR);
+    int starts = 0, ends = 0, notes = 0;
+    for (const StateNode& n : d.nodes) {
+        if (n.kind == StateKind::Start) ++starts;
+        if (n.kind == StateKind::End) ++ends;
+        if (n.kind == StateKind::Note) ++notes;
+    }
+    CHECK(starts == 2);     // 最上位と「実行」の中
+    CHECK(ends == 2);
+    CHECK(notes == 2);
+    auto node = [&](const char16_t* id) -> const StateNode& {
+        for (const StateNode& n : d.nodes)
+            if (n.id == id) return n;
+        FAIL("no state");
+        return d.nodes[0];
+    };
+    CHECK(node(u"A").label == u"長い名前の状態");
+    CHECK(node(u"B").desc.size() == 2);
+    CHECK(node(u"判定").kind == StateKind::Choice);
+    CHECK(node(u"分ける").kind == StateKind::Fork);
+    CHECK(node(u"読む").parent == 0);
+    // 「実行」は複合状態への線になる（同じ id の状態は残らない）
+    int toComposite = 0, fromComposite = 0;
+    for (const StateTransition& t : d.transitions) {
+        if (t.toComposite == 0) ++toComposite;
+        if (t.fromComposite == 0) ++fromComposite;
+    }
+    CHECK(toComposite == 1);
+    CHECK(fromComposite == 1);
+    for (const StateNode& n : d.nodes) CHECK(n.id != u"実行");
+
+    const Flowchart f = stateToFlowchart(d, fixedMeasure, 10.0f);
+    REQUIRE(f.clusters.size() == 1);
+    for (const FlowNode& n : f.nodes) CHECK(n.fixedSize.w > 0.0f);
+    const FlowLayout lay = layoutFlowchart(f, fixedMeasure, FlowLayoutOptions{10.0f});
+    checkFlowLayout(f, lay);
+    checkClusters(f, lay);
+
+    StateDiagram bad;
+    CHECK_FALSE(parseState(u"stateDiagram\nstate X {\nA\n", bad, err));
+    CHECK_FALSE(parseState(u"stateDiagram\n}\n", bad, err));
+    CHECK(diagramKind(u"stateDiagram-v2\n") == "state");
+}
+

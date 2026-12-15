@@ -781,7 +781,9 @@ FlowLayout layoutFlat(const Flowchart& chart, const MeasureFn& measure, const Fl
                 if (n.border()) {
                     if (clusterLeft[n.cluster] <= clusterRight[n.cluster]) {
                         target = n.kind == LKind::BorderL ? clusterLeft[n.cluster] : clusterRight[n.cluster];
-                        weight = 100.0f;
+                        // 外の線のダミー（重み 8〜16）に押されて層ごとにずれると枠が外のノードに掛かるので、十分重くする。
+                        // 目標は中身から決めるので、重くしても境界が外へ逃げることはない
+                        weight = 1000.0f;
                     }
                 } else if (n.kind == LKind::Label) {
                     const auto& mem = labelMembers[n.cluster];

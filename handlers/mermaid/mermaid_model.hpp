@@ -102,7 +102,8 @@ struct FlowEdge {
     EdgeHead headEnd = EdgeHead::Arrow;
     int length = 1;         ///< 線の長さ（`--->` で 2。層の最小差）
     std::u16string label;
-    /// subgraph への線（`A --> sub1`）。そのときの from / to は層割り当てに使う代表のノード（subgraph の最初のノード）で、
+    /// subgraph への線（`A --> sub1`）。そのときの from / to は層割り当てに使う代表のノード（入る線は subgraph の
+    /// 最初のノード、出る線は最後のノード）で、
     /// 線は subgraph の枠で切る
     int fromCluster = -1, toCluster = -1;
     StyleProps paint;       ///< linkStyle

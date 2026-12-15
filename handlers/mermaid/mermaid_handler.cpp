@@ -383,6 +383,10 @@ obj::ObjectResult parseAndRender(const std::u16string& source, Canvas* cv, const
     } else if (kind == "pie") {
         PieChart d;
         run(d, parsePie, renderPie);
+    } else if (kind == "state") {
+        StateDiagram d;
+        run(d, parseState, renderState);
+        if (error.empty() && d.nodes.empty()) error = "no states";
     } else {
         error = "unsupported diagram type";
     }

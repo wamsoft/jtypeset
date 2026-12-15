@@ -327,6 +327,7 @@ struct GraphHooks {
 FlowLayout drawGraph(Canvas& cv, const Flowchart& chart, const Theme& th, const GraphHooks& hooks);
 
 obj::ObjectResult renderPie(Canvas& cv, const PieChart& pie, const Theme& th);
+obj::ObjectResult renderState(Canvas& cv, const StateDiagram& d, const Theme& th);
 
 } // namespace typeset::handlers::mermaid
 
