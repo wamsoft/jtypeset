@@ -51,12 +51,68 @@ struct FlowLayoutOptions {
     obj::ObjectRegistry* objects = nullptr;
 };
 
+/// 連続モードの脚注の置き方
+enum class NotePlacement {
+    End,        ///< 文書の最後にまとめる（文末注）
+    Section,    ///< ContinuousOptions::sectionLevel 以下の見出しの直前（節の終わり）にその節の注をまとめる
+    None,       ///< 本文に置かない（本文中の番号だけ。注はポップアップ等で見せる）
+};
+
+/// 連続モード（layoutContinuous）の設定
+struct ContinuousOptions {
+    NotePlacement notes = NotePlacement::End;
+    int sectionLevel = 1;
+    /// 改ページ・改段の代わりに入れるアキ
+    Pt breakSpace = 24.0f;
+    /// 注のブロックの前のアキ（この後に罫と FlowLayoutOptions::footnoteRuleGap）
+    Pt notesSpace = 18.0f;
+};
+
+/**
+ * 連続モードで組んだブロック 1 つ。dl と paragraphs はブロックの局所座標（行送り方向の始端が 0。横組みなら
+ * y = 0 がブロックの上端で、x はページ座標のまま＝左の余白を含む）。dl.page = {文書の幅, height}
+ */
+struct BlockResult {
+    enum class Kind : uint8_t {
+        Block,      ///< Flow のブロック（blockIndex）
+        Notes,      ///< 注のブロック（文末注・節末注。blockIndex は直後に来るブロック。文書の最後なら blocks.size()）
+    };
+    Kind kind = Kind::Block;
+    size_t blockIndex = 0;
+    double top = 0.0;           ///< 文書座標での始端（行送り方向。spaceBefore の始まり）
+    Pt height = 0.0f;           ///< spaceBefore / spaceAfter を含めた占有量
+    dl::DisplayList dl;
+    std::vector<PlacedParagraph> paragraphs;
+};
+
+/// 連続モードの結果。ブロックは top の昇順に並び、隙間なく続く（次の top = top + height）
+struct ContinuousDocument {
+    Size pageSize;              ///< {文書の幅, 文書の高さ（float に丸めたもの）}
+    double height = 0.0;        ///< 文書の高さ（上下の余白を含む）
+    WritingMode writingMode = WritingMode::HorizontalTb;
+    std::vector<BlockResult> blocks;
+};
+
 class FlowLayouter {
 public:
     explicit FlowLayouter(font::FontSet& fonts) : fonts_(fonts) {}
 
     std::vector<Page> layout(const block::Flow& flow, const PageSequence& seq,
                              const FlowLayoutOptions& opts = {});
+
+    /**
+     * 連続モード: ページに分けず、master の幅（左右の余白を含む）で文書全体を 1 本に組み、最上位のブロックごとに
+     * 切って返す（ビューワー用）。上下の余白は文書の始めと終わりに付く。
+     *
+     *  - 1 パス。見出し・図・表・式の番号と `{ref:}`・目次は組む前の採番の走査で決める（前方参照も解ける）
+     *  - 改ページ・改段は ContinuousOptions::breakSpace のアキ。段数の変更（SectionBlock）・柱・ノンブルは無視
+     *  - 目次はページ番号を書かない。`{page:}` は空。索引（IndexBlock）は置かない
+     *  - 脚注は ContinuousOptions::notes の置き方（番号は文書を通した連番）
+     *  - 縦組みは未対応（横組みで組む）
+     */
+    ContinuousDocument layoutContinuous(const block::Flow& flow, const PageMaster& master,
+                                        const FlowLayoutOptions& opts = {},
+                                        const ContinuousOptions& copts = {});
 
 private:
     font::FontSet& fonts_;

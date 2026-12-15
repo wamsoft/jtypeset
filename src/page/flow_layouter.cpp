@@ -427,6 +427,45 @@ private:
     }
     /// 段 ri に溜まった脚注を段末に描く
     void flushFootnotes(size_t ri);
+
+    // --- 段落の記録（Page::paragraphs）---
+    PlacedParagraph::Role curRole_ = PlacedParagraph::Role::Body;   ///< placeParagraphAt が記録する役割
+    /// 段落を dl に描き、置き場所を記録する
+    void emit(const inl::ParagraphFragment& frag, Point origin,
+              PlacedParagraph::Role role = PlacedParagraph::Role::Body, std::optional<WritingMode> mode = std::nullopt) {
+        PlacedParagraph pp;
+        pp.item = page().dl.items.size();
+        pp.writingMode = mode ? *mode : wm();
+        inl::emitParagraph(page().dl, frag, pp.writingMode, origin);
+        pp.frag = frag;
+        pp.origin = origin;
+        pp.role = role;
+        if (role != PlacedParagraph::Role::Running && role != PlacedParagraph::Role::Footnote) pp.blockIndex = curBlockIndex_;
+        page().paragraphs.push_back(std::move(pp));
+    }
+    /// dl を n 要素に切り詰める（巻き戻し）。そこから後に描いた段落の記録も消す
+    void truncateItems(size_t n) {
+        page().dl.items.resize(std::min(n, page().dl.items.size()));
+        std::vector<PlacedParagraph>& ps = page().paragraphs;
+        while (!ps.empty() && ps.back().item >= n) ps.pop_back();
+    }
+    /// dl の at の位置に要素を差し込む（背景・しおり）。後ろの段落の記録をずらす
+    void insertItem(size_t at, dl::Item item) {
+        page().dl.items.insert(page().dl.items.begin() + static_cast<ptrdiff_t>(at), std::move(item));
+        for (PlacedParagraph& pp : page().paragraphs) if (pp.item >= at) ++pp.item;
+    }
+
+public:
+    // --- 連続モード ---
+    /// 連続モードで組む（prev_ は採番の走査の結果）
+    ContinuousDocument runContinuous(const ContinuousOptions& copts);
+
+private:
+    const ContinuousOptions* cont_ = nullptr;
+    std::vector<inl::Paragraph> contNotes_;     ///< まだ置いていない注（番号付き）
+    bool continuous() const { return cont_ != nullptr; }
+    /// 溜まった注を注のブロックとして置く
+    void placeNotesBlock();
 };
 
 //------------------------------------------------------------------------------
@@ -485,7 +524,7 @@ bool Flower::carryPendingToNextRegion() {
     // いま置こうとしているブロックが既に進めた番号（図・表・式・脚注）。置き直す見出しの後で戻す
     const int myFigure = figureCount_, myTable = tableCount_, myEquation = equationCount_,
               myFootnote = footnoteCount_;
-    page().dl.items.resize(pend.itemStart);
+    truncateItems(pend.itemStart);
     region().used = pend.usedBefore;
     region().reserved = pend.reservedBefore;
     region().footnotes.resize(std::min(pend.footnotesBefore, region().footnotes.size()));
@@ -596,7 +635,7 @@ void Flower::layoutRunning(const RunningText& rt, bool top) {
     const inl::ParagraphFragment frag = layouter_.layout(p, WritingMode::HorizontalTb, shape);
     if (frag.lines.empty()) return;
     const Pt y = top ? body.y - rt.offset : body.bottom() + rt.offset;
-    inl::emitParagraph(page().dl, frag, WritingMode::HorizontalTb, Point{body.x, y});
+    emit(frag, Point{body.x, y}, PlacedParagraph::Role::Running, WritingMode::HorizontalTb);
 }
 
 void Flower::recordLabel(const std::string& label, const std::u16string& number) {
@@ -609,6 +648,11 @@ void Flower::recordLabel(const std::string& label, const std::u16string& number)
 
 void Flower::applyBreakBefore(const block::BlockStyle& style) {
     ensureRegion();
+    if (continuous()) {
+        // 改ページ・改段はアキにする（文書の先頭では入れない）
+        if (style.breakBefore != block::BreakKind::Auto && !region().fresh()) region().used += cont_->breakSpace;
+        return;
+    }
     if (style.breakBefore == block::BreakKind::Page) {
         if (pageHasContent_) {
             if (trial_) { trialOverflow_ = true; return; }
@@ -642,8 +686,7 @@ void Flower::fillLogicalRect(Pt inline0, Pt inline1, Pt block0, Pt block1, const
     const Rect r = region().toRect(inline0, inline1, block0, block1);
     if (r.w <= 0.0f || r.h <= 0.0f) return;
     if (insertAt && *insertAt <= page().dl.items.size()) {
-        page().dl.items.insert(page().dl.items.begin() + static_cast<ptrdiff_t>(*insertAt),
-                               dl::RectItem{r, color});
+        insertItem(*insertAt, dl::RectItem{r, color});
     } else {
         page().dl.addRect(r, color);
     }
@@ -684,7 +727,7 @@ Pt Flower::placeParagraphAt(const inl::Paragraph& para, Pt blockOffset, Pt inlin
     if (fragOut) *fragOut = frag;
     if (frag.lines.empty()) return 0.0f;
     const Point origin = region().lineOrigin(blockOffset, frag.linePitch, inlineOffset);
-    inl::emitParagraph(page().dl, frag, wm(), origin);
+    emit(frag, origin, curRole_);
     return frag.blockExtent();
 }
 
@@ -700,6 +743,7 @@ void Flower::placeBlock(const block::Block& blk, const PageStart* resume) {
     }
 
     if (const auto* sec = std::get_if<block::SectionBlock>(&blk)) {
+        if (continuous()) return;   // 連続モードは 1 段のまま
         if (sec->columns) pendingColumns_ = *sec->columns;
         if (sec->columnGap) pendingGap_ = *sec->columnGap;
         ensureRegion();
@@ -711,7 +755,7 @@ void Flower::placeBlock(const block::Block& blk, const PageStart* resume) {
             if (pending_ && pending_->blk && pending_->regionIndex == regionIndex_) {
                 carry = *pending_;
                 pending_.reset();
-                page().dl.items.resize(carry->itemStart);
+                truncateItems(carry->itemStart);
                 region().used = carry->usedBefore;
                 restoreNumbering(carry->numbering);
             }
@@ -751,7 +795,9 @@ void Flower::placeBlock(const block::Block& blk, const PageStart* resume) {
     placeContent(blk, *style, resume);
     if (aborted()) return;
 
-    if (style->breakAfter == block::BreakKind::Page) {
+    if (continuous()) {
+        if (style->breakAfter != block::BreakKind::Auto) region().used += cont_->breakSpace;
+    } else if (style->breakAfter == block::BreakKind::Page) {
         if (trial_) { trialOverflow_ = true; return; }
         finishPage();
         newPage();
@@ -865,7 +911,7 @@ void Flower::placeHeading(const block::HeadingBlock& h, const PageStart* resume)
             bm.pos = pos;
             // 見出しのグリフの前に入れる（keepWithNext の巻き取りで一緒に消えるように）
             const size_t at = std::min(blockItemStart_, page().dl.items.size());
-            page().dl.items.insert(page().dl.items.begin() + static_cast<ptrdiff_t>(at), bm);
+            insertItem(at, bm);
             // 保留がこの見出しから始まる（itemStart == at）ならしおりも巻き戻しの範囲に入れる（ずらすと残って白紙が続く）
             if (pending_ && pending_->itemStart > at) pending_->itemStart += 1;
         }
@@ -947,7 +993,9 @@ void Flower::placeToc(const block::TocBlock& toc, const PageStart* resume) {
         title.style.firstLineIndent = 0.0f;
         title.style.lineHeight = toc.lineHeight;
         const Pt L = region().lineLength();
-        const Pt titleLen = std::max(1.0f, L - indent - numberWidth - gap);
+        // 連続モードはページ番号を書かない（見出しを行長いっぱいに）
+        const Pt titleLen = continuous() ? std::max(1.0f, L - indent)
+                                         : std::max(1.0f, L - indent - numberWidth - gap);
         const Pt need = measureParagraph(title, titleLen);
         if (region().remaining() + kEps < need && !region().fresh()) {
             nextRegion();
@@ -959,6 +1007,11 @@ void Flower::placeToc(const block::TocBlock& toc, const PageStart* resume) {
         if (frag.lines.empty()) continue;
         const Pt pitch = frag.linePitch;
         const Pt lastLineOffset = frag.lineCenterOffset(frag.lines.size() - 1);
+        if (continuous()) {
+            reg.used += used;
+            pageHasContent_ = true;
+            continue;
+        }
 
         // ページ番号は最後の行の右端
         inl::Paragraph num = inl::Paragraph::plain(toU16(e.page), st);
@@ -992,6 +1045,7 @@ void Flower::placeToc(const block::TocBlock& toc, const PageStart* resume) {
 void Flower::placeIndex(const block::IndexBlock& idx, const PageStart* resume) {
     ensureRegion();
     if (!prev_) return;   // 最初のパスでは項目がまだ分からない
+    if (continuous()) return;   // ページ番号の無い連続モードでは置かない
     if (!resume) applySpaceBefore(idx.block.spaceBefore);
 
     const TextStyle& st = idx.style;
@@ -1128,7 +1182,7 @@ void Flower::balanceColumns(size_t endBlock) {
     const NumberingState startNumbering = pageNumbering_;
 
     for (int iter = 0; iter < 40; ++iter) {
-        page().dl.items.resize(itemStart);
+        truncateItems(itemStart);
         regions_ = base;
         for (Region& r : regions_) setRegionExtent(r, H);
         regionIndex_ = 0;
@@ -1797,7 +1851,7 @@ void Flower::placeTable(const block::TableBlock& table) {
                         layoutFitting(p, shape, cursors[i].charStart, fit, limit - off);
                     if (frag.lines.empty()) break;
                     const Point origin = reg.lineOrigin(top - reg.used + off, pitch, colStart[g.col] + pad);
-                    inl::emitParagraph(page().dl, frag, wm(), origin);
+                    emit(frag, origin);
                     off += frag.blockExtent();
                     if (frag.complete) {
                         cursors[i].para += 1;
@@ -2038,9 +2092,11 @@ void Flower::flushFootnotes(size_t ri) {
         page().dl.addRect(r, reg.footnotes.front().baseStyle().fill);
     }
     b += opts_.footnoteRuleThickness + opts_.footnoteRuleGap;
+    curRole_ = PlacedParagraph::Role::Footnote;
     for (const inl::Paragraph& note : reg.footnotes) {
         b += placeParagraphAt(note, b - reg.used, 0.0f, L);   // placeParagraphAt は used からの相対
     }
+    curRole_ = PlacedParagraph::Role::Body;
     reg.footnotes.clear();
     regionIndex_ = saved;
 }
@@ -2148,7 +2204,8 @@ void Flower::flowParagraph(const inl::Paragraph& paraIn, const block::BlockStyle
         const bool starting = (charStart == 0);
 
         // この断片に載る脚注のぶんも段末に要る: 入らなければ行数を減らす
-        Pt notesExtent = footnotes.empty() ? 0.0f : footnoteExtent(footnotes, frag.charStart, frag.charEnd, reg);
+        Pt notesExtent = (footnotes.empty() || continuous())
+                             ? 0.0f : footnoteExtent(footnotes, frag.charStart, frag.charEnd, reg);
         while (!footnotes.empty() && frag.lines.size() > 1 &&
                frag.blockExtent() + notesExtent > reg.remaining() + kEps) {
             frag = layouter_.layout(para, wm(), shape, charStart, static_cast<int>(frag.lines.size()) - 1);
@@ -2202,7 +2259,7 @@ void Flower::flowParagraph(const inl::Paragraph& paraIn, const block::BlockStyle
         const Pt reservedBefore = reg.reserved;
         const size_t footnotesBefore = reg.footnotes.size();
         const Point origin = reg.lineOrigin(0.0f, pitch);
-        inl::emitParagraph(page().dl, frag, wm(), origin);
+        emit(frag, origin);
 
         Pt consumed = frag.blockExtent();
         if (!labelPlaced) {
@@ -2213,12 +2270,19 @@ void Flower::flowParagraph(const inl::Paragraph& paraIn, const block::BlockStyle
             reg.freeInlineRange(reg.used, reg.used + pitch, s0, e0);
             const inl::ConstantLineShape lshape(labelWidth);
             const inl::ParagraphFragment lfrag = layouter_.layout(lp, wm(), lshape);
-            inl::emitParagraph(page().dl, lfrag, wm(), reg.lineOrigin(0.0f, pitch, s0));
+            emit(lfrag, reg.lineOrigin(0.0f, pitch, s0), PlacedParagraph::Role::Label);
             consumed = std::max(consumed, pitch * static_cast<float>(lfrag.lines.size()));
             labelPlaced = true;
         }
         reg.used += consumed;
-        if (notesExtent > 0.0f) {
+        if (continuous()) {
+            // 注は段末に確保せず、置き方（文末・節末・置かない）に従って後で置く
+            if (cont_->notes != NotePlacement::None) {
+                for (const FootnoteAt& fa : footnotes) {
+                    if (fa.charIndex >= frag.charStart && fa.charIndex < frag.charEnd) contNotes_.push_back(fa.note);
+                }
+            }
+        } else if (notesExtent > 0.0f) {
             std::vector<const FootnoteAt*> picked;
             footnoteExtent(footnotes, frag.charStart, frag.charEnd, reg, &picked);
             reg.reserved += notesExtent;
@@ -2279,6 +2343,150 @@ std::vector<Page> Flower::run(int totalPagesHint) {
     return std::move(pages_);
 }
 
+//------------------------------------------------------------------------------
+// 連続モード
+//------------------------------------------------------------------------------
+
+/// 連続モードの段の行送り方向の長さ。ブロックごとに used を 0 に戻すので、1 つのブロックが入れば足りる
+constexpr Pt kContinuousExtent = 1.0e7f;
+
+void Flower::placeNotesBlock() {
+    if (contNotes_.empty()) return;
+    Region& reg = region();
+    if (!reg.fresh()) reg.used += cont_->notesSpace;
+    const Pt L = reg.lineLength();
+    if (opts_.footnoteRuleThickness > 0.0f && opts_.footnoteRuleLength > 0.0f) {
+        fillLogicalRect(0.0f, L * opts_.footnoteRuleLength, reg.used, reg.used + opts_.footnoteRuleThickness,
+                        contNotes_.front().baseStyle().fill);
+        reg.used += opts_.footnoteRuleThickness;
+    }
+    reg.used += opts_.footnoteRuleGap;
+    curRole_ = PlacedParagraph::Role::Footnote;
+    for (const inl::Paragraph& note : contNotes_) reg.used += placeParagraphAt(note, 0.0f, 0.0f, L);
+    curRole_ = PlacedParagraph::Role::Body;
+    contNotes_.clear();
+    pageHasContent_ = true;
+}
+
+ContinuousDocument Flower::runContinuous(const ContinuousOptions& copts) {
+    cont_ = &copts;
+    ContinuousDocument doc;
+    doc.writingMode = wm();
+    newPage();
+    const Rect body = master().bodyRect(page().number);
+    // 段は y = 0 から始まる無限に長いものにし、ブロックを置くたびに used を 0 に戻す（ブロックの局所座標で組む）
+    Region& r0 = regions_[0];
+    r0.area.y = 0.0f;
+    r0.area.h = kContinuousExtent;
+    double pos = body.y;   // 上の余白
+
+    auto cut = [&](BlockResult::Kind kind, size_t index) {
+        Region& reg = region();
+        BlockResult br;
+        br.kind = kind;
+        br.blockIndex = index;
+        br.top = pos;
+        br.height = std::max(0.0f, reg.used);
+        br.dl = std::move(page().dl);
+        br.dl.page = Size{master().size.w, br.height};
+        br.paragraphs = std::move(page().paragraphs);
+        page().dl = dl::DisplayList{};
+        page().dl.page = master().size;
+        page().paragraphs.clear();
+        pos += br.height;
+        // 回り込みの排除領域は次のブロックの座標へずらす（図の下端を越えたら消す）
+        std::vector<Rect> ex;
+        for (Rect e : reg.exclusions) {
+            e.y -= br.height;
+            if (e.bottom() > 0.0f) ex.push_back(e);
+        }
+        reg.exclusions = std::move(ex);
+        reg.used = 0.0f;
+        reg.reserved = 0.0f;
+        reg.footnotes.clear();
+        reg.continuation = true;
+        pending_.reset();
+        doc.blocks.push_back(std::move(br));
+    };
+
+    for (size_t i = 0; i < flow_.blocks.size(); ++i) {
+        curBlockIndex_ = i;
+        const block::Block& blk = flow_.blocks[i];
+        if (copts.notes == NotePlacement::Section && !contNotes_.empty()) {
+            const auto* h = std::get_if<block::HeadingBlock>(&blk);
+            if (h && h->level <= copts.sectionLevel) {
+                placeNotesBlock();
+                cut(BlockResult::Kind::Notes, i);
+            }
+        }
+        placeBlock(blk);
+        cut(BlockResult::Kind::Block, i);
+    }
+    if (!contNotes_.empty()) {
+        curBlockIndex_ = flow_.blocks.size();
+        placeNotesBlock();
+        cut(BlockResult::Kind::Notes, flow_.blocks.size());
+    }
+    doc.height = pos + master().margin.bottom;
+    doc.pageSize = Size{master().size.w, static_cast<Pt>(doc.height)};
+    cont_ = nullptr;
+    return doc;
+}
+
+/**
+ * 組む前の採番の走査（連続モード用）。見出し・図・表・式の番号と、ラベルの {ref:} の文字列、目次の見出しを
+ * placeHeading / placeImage / placeTable / placeObject と同じ規則で決める。{page:} は空にする
+ */
+RefInfo prescanNumbers(const block::Flow& flow, const FlowLayoutOptions& opts) {
+    RefInfo info;
+    std::map<std::u16string, std::u16string> fields = opts.fields;
+    std::vector<int> counters;
+    int figures = 0, tables = 0, equations = 0;
+    auto record = [&](const std::string& label, const std::u16string& number) {
+        if (label.empty()) return;
+        info.fields[u"ref:" + toU16(label)] = number;
+        info.fields[u"page:" + toU16(label)] = u"";
+        fields[u"ref:" + toU16(label)] = number;
+        fields[u"page:" + toU16(label)] = u"";
+    };
+    for (const block::Block& blk : flow.blocks) {
+        if (const auto* h = std::get_if<block::HeadingBlock>(&blk)) {
+            const inl::Paragraph para = hasPlaceholder(h->para) ? substitute(h->para, fields) : h->para;
+            std::u16string title = para.text();
+            std::u16string number;
+            if (h->numbered) {
+                const size_t level = static_cast<size_t>(std::max(1, h->level));
+                if (counters.size() < level) counters.resize(level, 0);
+                counters[level - 1] += 1;
+                counters.resize(level);
+                for (size_t i = 0; i < level; ++i) {
+                    if (i) number += u".";
+                    number += toU16(counters[i]);
+                }
+                title = number + (level == 1 ? u"." : u"") + opts.headingNumberSeparator + title;
+            }
+            info.headings.push_back(RefInfo::Heading{title, h->level, 0});
+            record(h->block.label, number.empty() ? title : number);
+        } else if (const auto* img = std::get_if<block::ImageBlock>(&blk)) {
+            std::u16string number;
+            if (img->caption) number = toU16(++figures);
+            record(img->block.label, number);
+        } else if (const auto* t = std::get_if<block::TableBlock>(&blk)) {
+            std::u16string number;
+            if (t->caption) number = toU16(++tables);
+            record(t->block.label, number);
+        } else if (const auto* ob = std::get_if<block::ObjectBlock>(&blk)) {
+            std::u16string number;
+            if (ob->numbered) {
+                number = substitute(inl::Paragraph::plain(opts.equationFormat, TextStyle{}),
+                                    {{u"n", toU16(++equations)}}).text();
+            }
+            record(ob->block.label, number);
+        }
+    }
+    return info;
+}
+
 } // namespace
 
 std::vector<Page> FlowLayouter::layout(const block::Flow& flow, const PageSequence& seq,
@@ -2310,6 +2518,25 @@ std::vector<Page> FlowLayouter::layout(const block::Flow& flow, const PageSequen
         info = out;
     }
     return pages;
+}
+
+ContinuousDocument FlowLayouter::layoutContinuous(const block::Flow& flow, const PageMaster& master,
+                                                  const FlowLayoutOptions& opts, const ContinuousOptions& copts) {
+    PageSequence seq;
+    seq.master = master;
+    seq.master.writingMode = WritingMode::HorizontalTb;   // 縦組みは未対応
+    seq.master.columns = 1;
+    seq.master.columnGap = 0.0f;
+    seq.master.header.reset();
+    seq.master.footer.reset();
+    seq.master.duplex = false;
+    FlowLayoutOptions o = opts;
+    o.footnotePerPage = false;
+    o.balanceLastPage = false;
+    o.drawGuides = false;
+    const RefInfo info = prescanNumbers(flow, o);
+    Flower flower(fonts_, flow, seq, o, &info);
+    return flower.runContinuous(copts);
 }
 
 } // namespace typeset::page
