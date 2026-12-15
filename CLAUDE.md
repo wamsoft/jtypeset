@@ -52,9 +52,13 @@ page/      PageMaster/Region  判型・余白・段。Region は排除領域（�
                               layoutContinuous はページに分けずブロックごとの局所座標の dl を返す（ビューワー用。1 パス）
 dl/        DisplayList        GlyphRun / Path / Rect / Image / Group。レイアウトと backend の分割線
            glyph_transform    グリフ固有の変形（回転・平体長体・斜体）。3 backend で共有
+           item_index         要素の保守的な外接矩形（conservativeBounds）と縦の帯の索引（BandIndex）。間引き描画用
 backend/   raster             glyphware のカバレッジマスク＋自前合成。パスは自前スキャンライン AA。PNG 出力
            pdf_writer         Identity-H でグリフ ID 直書き、hb-subset でサブセット化、Flate 圧縮、画像 XObject
            svg_writer         グリフは <defs>+<use>、画像は data URI
+view/      document_view      連続モードの文書を場所で引く索引（ブロックの二分探索＋ブロック内の帯）と、デバイス行の範囲を描く
+                              renderRows（ビューワーのタイル用。窓の仕組みには依存しない）。ブロックは自分の上端を 0 行目とする
+                              座標で描き、RasterRenderer::render の deviceTop で描く行を動かすので、タイルの分け方で結果が変わらない
 image/     stb_image 読み込み、PNG エンコード、base64
 obj/       ObjectRegistry     外部オブジェクト（数式・グラフ）の差し込み口。関数ハンドラ／外部コマンド（JSON → SVG）を登録し、
                               (ハンドラ, ソース, パラメータ, サイズ) でキャッシュ。本体は数式の知識を持たない

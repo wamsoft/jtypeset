@@ -64,8 +64,22 @@ public:
                 uint32_t* pixels, int width, int height, int stridePixels,
                 const Matrix& toDevice, bool useCache = true, uint8_t alphaThreshold = 0);
 
+    /**
+     * list.items のうち indices の要素だけを、その順で描く（dl::BandIndex::query の結果を渡す。ビューワーの間引き描画）。
+     * バッファの外に出るグリフ・Group・パスはマスクを作る前に飛ばす（どの render でも同じ）。
+     *
+     * @param deviceTop pixels の 0 行目が toDevice の先のデバイス座標で何行目か。表示リストの座標を同じ toDevice で
+     *        写したまま、描く行の範囲だけを整数で動かせるので、行をどう分けて描いても（タイル）浮動小数の計算が
+     *        同じになり、結果のピクセルが一致する
+     */
+    void render(const dl::DisplayList& list, const uint32_t* indices, size_t count,
+                uint32_t* pixels, int width, int height, int stridePixels,
+                const Matrix& toDevice, int deviceTop = 0, bool useCache = true, uint8_t alphaThreshold = 0);
+
     void clearCache();
+    /// グリフのマスクのキャッシュの上限。超えたら長く使っていないものから捨てる（LRU）
     void setCacheMaxBytes(size_t bytes);
+    size_t cacheBytes() const;
 
 private:
     struct Impl;
