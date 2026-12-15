@@ -11,6 +11,18 @@ if(NOT CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT} AND EXISTS "$ENV{VCPKG_R
     set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "vcpkg toolchain")
 endif()
 
+# ツール（tools/: Markdown 変換器・md2pdf・ビューワー）。md4c が要るので vcpkg の feature "tools" を足す
+# （project() より前に決める。PROJECT_IS_TOP_LEVEL はまだ無いのでソースの位置で判定）
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(_typeset_tools_default ON)
+else()
+    set(_typeset_tools_default OFF)
+endif()
+option(TYPESET_BUILD_TOOLS "Build command-line tools (tools/: Markdown converter, md2pdf; needs md4c)" ${_typeset_tools_default})
+if(TYPESET_BUILD_TOOLS)
+    list(APPEND VCPKG_MANIFEST_FEATURES "tools")
+endif()
+
 project(typeset VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -148,6 +160,13 @@ if(TYPESET_HANDLER_MICROTEX)
 endif()
 if(TYPESET_HANDLER_MERMAID)
     add_subdirectory(handlers/mermaid)
+endif()
+
+#------------------------------------------------------------------------------
+# ツール（Markdown 変換器 typeset_md、md2pdf）。ハンドラのターゲットがあればリンクする
+#------------------------------------------------------------------------------
+if(TYPESET_BUILD_TOOLS)
+    add_subdirectory(tools)
 endif()
 
 #------------------------------------------------------------------------------

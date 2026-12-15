@@ -1,0 +1,309 @@
+// tools/md（Markdown → Flow の変換器）のテスト。フォントは data/ から読む（無ければ組版を伴うテストは飛ばす）
+#include <doctest/doctest.h>
+
+#include <variant>
+
+#include "md_convert.hpp"
+#include "md_highlight.hpp"
+#include "md_tree.hpp"
+#include "md_yaml.hpp"
+#include "typeset/text/utf.hpp"
+
+using namespace typeset;
+using namespace typeset::md;
+
+namespace {
+
+bool haveFonts() { return fileExists("data/NotoSerifJP-Regular.otf") && fileExists("data/NotoSansJP-Regular.otf"); }
+
+template <class T>
+std::vector<const T*> blocksOf(const block::Flow& flow) {
+    std::vector<const T*> out;
+    for (const auto& b : flow.blocks)
+        if (const T* p = std::get_if<T>(&b)) out.push_back(p);
+    return out;
+}
+
+std::string text8(const inl::Paragraph& p) { return text::utf16ToUtf8(p.text()); }
+
+} // namespace
+
+TEST_CASE("md: YAML の部分集合") {
+    const Value v = parseYaml(
+        "title: \"題名: 副題\"   # コメント\n"
+        "size: 10.5\n"
+        "toc: yes\n"
+        "header: ~\n"
+        "font-body: [serif, 'han, sans']\n"
+        "margin:\n"
+        "  top: 15\n"
+        "  inner: 12\n"
+        "fonts:\n"
+        "  - data/a.otf\n"
+        "  - {path: b.ttf, key: hebrew, languages: [he]}\n"
+        "  - path: c.ttf\n"
+        "    weight: 700\n"
+        "note: |\n"
+        "  1 行目\n"
+        "  2 行目\n"
+        "folded: >\n"
+        "  a\n"
+        "  b\n");
+    REQUIRE(v.isMap());
+    CHECK(v.get("title")->asString() == "題名: 副題");
+    CHECK(v.get("size")->asNumber() == doctest::Approx(10.5));
+    CHECK(v.get("toc")->isBool());
+    CHECK(v.get("toc")->boolean);
+    CHECK(v.get("header")->isNull());
+    CHECK(v.get("font-body")->asStringList() == std::vector<std::string>{"serif", "han, sans"});
+    CHECK(v.get("margin")->get("top")->asNumber() == 15);
+    CHECK(v.get("margin")->get("inner")->asNumber() == 12);
+    const Value* fonts = v.get("fonts");
+    REQUIRE(fonts->isList());
+    REQUIRE(fonts->list.size() == 3);
+    CHECK(fonts->list[0].asString() == "data/a.otf");
+    CHECK(fonts->list[1].get("key")->asString() == "hebrew");
+    CHECK(fonts->list[1].get("languages")->asStringList() == std::vector<std::string>{"he"});
+    CHECK(fonts->list[2].get("path")->asString() == "c.ttf");
+    CHECK(fonts->list[2].get("weight")->asNumber() == 700);
+    CHECK(v.get("note")->asString() == "1 行目\n2 行目\n");
+    CHECK(v.get("folded")->asString() == "a b\n");
+}
+
+TEST_CASE("md: 前処理（front matter・脚注の定義・$$ の数式）") {
+    const ParsedDocument d = parseMarkdown(
+        "---\n"
+        "title: t\n"
+        "---\n"
+        "本文[^1]と[^x]。\n"
+        "\n"
+        "$$\n"
+        "- a\n"
+        "$$ (eq1)\n"
+        "\n"
+        "```\n"
+        "[^2]: fence の中は定義ではない\n"
+        "```\n"
+        "\n"
+        "[^1]: 注の本文\n"
+        "    続き。\n"
+        "\n"
+        "    二段落目\n");
+    CHECK(d.hasFrontMatter);
+    CHECK(d.frontMatter == "title: t\n");
+    REQUIRE(d.footnotes.count("1") == 1);
+    CHECK(d.footnotes.count("2") == 0);
+    CHECK(d.footnotes.at("1").children.size() == 2);   // 二段落
+    // 本文: 段落、数式の fence、コード
+    const auto& ch = d.root.children;
+    REQUIRE(ch.size() == 3);
+    CHECK(ch[0].kind == NodeKind::Paragraph);
+    CHECK(ch[1].kind == NodeKind::CodeBlock);
+    CHECK(ch[1].info == "$$math eq1");
+    CHECK(ch[1].text == "- a\n");
+    CHECK(ch[2].kind == NodeKind::CodeBlock);
+    CHECK(ch[2].text.find("[^2]:") != std::string::npos);
+}
+
+TEST_CASE("md: 文字参照") {
+    CHECK(decodeEntity("&amp;") == "&");
+    CHECK(decodeEntity("&#12354;") == "あ");
+    CHECK(decodeEntity("&#x1F600;") == "\xF0\x9F\x98\x80");
+    CHECK(decodeEntity("&nosuch;") == "&nosuch;");
+}
+
+TEST_CASE("md: Flow への変換") {
+    if (!haveFonts()) {
+        MESSAGE("data/ のフォントが無いので飛ばす（make fontdata）");
+        return;
+    }
+    Converter conv;
+    const block::Flow& flow = conv.convert(
+        "---\n"
+        "toc: TOC\n"            // Python 版と同じく空でない文字列は真
+        "links: footnote\n"
+        "mermaid: {handler: none}\n"
+        "---\n"
+        "# 見出し {#sec}\n"
+        "\n"
+        "｜組版《くみはん》と漢字《かんじ》と{振仮名|ふりがな}。脚注[^n]と[リンク](https://example.com)と[内部](#sec)。\n"
+        "お金 $5 and $10。行内 $x^2$。\n"
+        "\n"
+        "- a\n"
+        "  - b\n"
+        "- c\n"
+        "\n"
+        "| 左 | 右 |\n"
+        "|:--|--:|\n"
+        "| `\\|x\\|` | 1 |\n"
+        "\n"
+        "表: 表の題 {#tab}\n"
+        "\n"
+        "$$ a+b $$ (eq)\n"
+        "\n"
+        "```\n"
+        "{literal}\n"
+        "```\n"
+        "\n"
+        "<!-- pagebreak -->\n"
+        "\n"
+        "[^n]: 注。\n");
+
+    // 目次
+    CHECK(blocksOf<block::TocBlock>(flow).size() == 1);
+    // 見出しとラベル
+    const auto heads = blocksOf<block::HeadingBlock>(flow);
+    REQUIRE(heads.size() == 1);
+    CHECK(text8(heads[0]->para) == "見出し");
+    CHECK(heads[0]->block.label == "sec");
+    CHECK(heads[0]->numbered);
+
+    // 本文の段落: ルビ 3 つ、脚注 2 つ（[^n] とリンク）、内部リンクは脚注にしない、$5 and $10 は数式にしない
+    const auto paras = blocksOf<block::ParagraphBlock>(flow);
+    const inl::Paragraph* body = nullptr;
+    for (const auto* p : paras)
+        if (text8(p->para).find("組版") != std::string::npos) body = &p->para;
+    REQUIRE(body);
+    CHECK(body->annotations.size() == 3);
+    const std::u16string bt = body->text();
+    for (const auto& a : body->annotations) {
+        REQUIRE(a.end <= bt.size());
+        const std::string base = text::utf16ToUtf8(bt.substr(a.start, a.end - a.start));
+        const std::string ruby = text::utf16ToUtf8(a.text);
+        CHECK(((base == "組版" && ruby == "くみはん") || (base == "漢字" && ruby == "かんじ") ||
+               (base == "振仮名" && ruby == "ふりがな")));
+    }
+    int footnotes = 0, objects = 0;
+    for (const auto& r : body->runs) {
+        if (r.footnote) ++footnotes;
+        if (r.objectRef) ++objects;
+    }
+    CHECK(footnotes == 2);
+    CHECK(objects == 1);   // $x^2$ だけ
+    CHECK(text8(*body).find("$5 and $10") != std::string::npos);
+
+    // 入れ子の箇条書きは 3 ブロックに分かれる（a / 入れ子 b / c）
+    const auto lists = blocksOf<block::ListBlock>(flow);
+    REQUIRE(lists.size() == 3);
+    CHECK(lists[0]->items.size() == 1);
+    CHECK(lists[1]->bullet.find(u"◦") != std::u16string::npos);
+    CHECK(text8(lists[2]->items[0]) == "c");
+
+    // 表: 揃え、セルの \| はコードの中でも |、キャプションとラベル
+    const auto tables = blocksOf<block::TableBlock>(flow);
+    REQUIRE(tables.size() == 1);
+    REQUIRE(tables[0]->columns.size() == 2);
+    CHECK(tables[0]->columns[0].align == Align::Start);
+    CHECK(tables[0]->columns[1].align == Align::End);
+    CHECK(text8(tables[0]->rows[1].cells[0].paras[0]) == "|x|");
+    REQUIRE(tables[0]->caption);
+    CHECK(text8(*tables[0]->caption) == "{table}　表の題");
+    CHECK(tables[0]->block.label == "tab");
+
+    // 別行立ての数式（番号付き）
+    const auto objs = blocksOf<block::ObjectBlock>(flow);
+    REQUIRE(objs.size() == 1);
+    CHECK(objs[0]->handler == "tex");
+    CHECK(objs[0]->numbered);
+    CHECK(objs[0]->block.label == "eq");
+    CHECK(text::utf16ToUtf8(objs[0]->source) == "a+b");
+
+    // コードは literal（{literal} を置換しない）
+    bool sawCode = false;
+    for (const auto* p : paras) {
+        if (text8(p->para) == "{literal}") {
+            sawCode = true;
+            CHECK(p->para.runs[0].literal);
+            CHECK(p->block.background.has_value());
+        }
+    }
+    CHECK(sawCode);
+
+    // 改ページ
+    bool sawBreak = false;
+    for (const auto* s : blocksOf<block::SpacerBlock>(flow))
+        if (s->block.breakBefore == block::BreakKind::Page) sawBreak = true;
+    CHECK(sawBreak);
+
+    // 組める（相互参照を含む）
+    const auto pages = conv.layout();
+    CHECK(pages.size() >= 2);
+}
+
+TEST_CASE("md: 設定の上書き（コマンドライン）は front matter より優先") {
+    if (!haveFonts()) return;
+    Value ov = Value::makeMap();
+    ov.set("paper", Value::makeString("A5"));
+    ov.set("numbering", parseYamlScalar("false"));
+    Converter conv(Options{}, ".", ov);
+    conv.convert("---\npaper: B5\nnumbering: true\n---\n# 見出し\n");
+    CHECK(conv.options().paper == "A5");
+    CHECK_FALSE(conv.options().numbering);
+    const auto seq = conv.pageSequence();
+    CHECK(seq.master.size.w == doctest::Approx(page::paper::A5.w));
+    CHECK(conv.warnings().empty());
+}
+
+TEST_CASE("md: コードの色付け（Lexilla）") {
+    if (!highlightAvailable()) return;
+    CHECK(highlightSupports("CPP"));
+    CHECK(highlightSupports("py"));
+    CHECK_FALSE(highlightSupports("text"));
+
+    const std::string code = "// note\nint main() { return \"s\\n\"; }";
+    std::vector<HighlightSpan> spans;
+    REQUIRE(highlightCode(code, "cpp", spans));
+    // 区間はコード全体を隙間なく覆う
+    REQUIRE_FALSE(spans.empty());
+    CHECK(spans.front().begin == 0);
+    CHECK(spans.back().end == code.size());
+    for (size_t i = 1; i < spans.size(); ++i) {
+        CHECK(spans[i].begin == spans[i - 1].end);
+        CHECK(spans[i].cls != spans[i - 1].cls);
+    }
+    auto classAt = [&](const std::string& word) {
+        const size_t at = code.find(word);
+        for (const auto& s : spans)
+            if (s.begin <= at && at < s.end) return s.cls;
+        return TokenClass::Text;
+    };
+    CHECK(classAt("// note") == TokenClass::Comment);
+    CHECK(classAt("int") == TokenClass::KeywordType);
+    CHECK(classAt("return") == TokenClass::Keyword);
+    CHECK(classAt("\"s") == TokenClass::String);
+    CHECK(classAt("\\n") == TokenClass::StringEscape);
+
+    // 日本語（UTF-8 の多バイト）を含んでも終わる
+    REQUIRE(highlightCode("x = \"日本語\"  # 注釈\n", "python", spans));
+    CHECK(spans.back().end == std::string("x = \"日本語\"  # 注釈\n").size());
+
+    CHECK_FALSE(highlightCode("x", "no-such-language", spans));
+    CHECK(tokenAppearance(TokenClass::Keyword).bold);
+    CHECK(tokenAppearance(TokenClass::Comment).italic);
+    CHECK_FALSE(tokenAppearance(TokenClass::Text).hasColor);
+}
+
+TEST_CASE("md: コードブロックの色付けは highlight で切り替える") {
+    if (!haveFonts() || !highlightAvailable()) return;
+    const std::string md = "```cpp\nint x = 1; // c\n```\n";
+    {
+        Converter conv;
+        const auto paras = blocksOf<block::ParagraphBlock>(conv.convert(md));
+        REQUIRE(paras.size() == 1);
+        CHECK(paras[0]->para.runs.size() > 1);
+        bool colored = false;
+        for (const auto& r : paras[0]->para.runs) {
+            CHECK(r.literal);
+            const Color& c = r.style.fill.color;
+            if (c.r + c.g + c.b > 0) colored = true;
+        }
+        CHECK(colored);
+        CHECK(text8(paras[0]->para) == "int x = 1; // c");
+    }
+    {
+        Converter conv;
+        const auto paras = blocksOf<block::ParagraphBlock>(conv.convert("---\nhighlight: false\n---\n" + md));
+        REQUIRE(paras.size() == 1);
+        CHECK(paras[0]->para.runs.size() == 1);
+    }
+}

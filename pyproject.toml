@@ -44,6 +44,7 @@ cmake.args = [
     "-DTYPESET_BUILD_PYTHON=ON",
     "-DTYPESET_BUILD_SAMPLES=OFF",
     "-DTYPESET_BUILD_TESTS=OFF",
+    "-DTYPESET_BUILD_TOOLS=OFF",
 ]
 wheel.packages = ["python/jtypeset"]
 build-dir = "build/skbuild/{wheel_tag}"
