@@ -78,12 +78,84 @@ sequenceDiagram
     V-)U: 表示
 ```
 
-# 対応していない図
-
-未対応の図の種類（ここでは円グラフ）や構文エラーは、警告を出してコードのまま組む。
+# 円グラフ
 
 ```mermaid
-pie title ペット
+pie showData
+    title ペット
     "犬" : 386
     "猫" : 85
+    "鳥" : 15
+```
+
+# 状態遷移図
+
+```mermaid
+stateDiagram-v2
+    [*] --> 下書き
+    下書き --> レビュー : 提出
+    state レビュー {
+        [*] --> 確認中
+        確認中 --> 承認 : OK
+        確認中 --> 差し戻し : NG
+    }
+    レビュー --> 下書き : 直し
+    レビュー --> 入稿
+    入稿 --> [*]
+    note right of 入稿 : 版下を出す
+```
+
+# クラス図
+
+```mermaid
+classDiagram
+    class Block {
+        <<abstract>>
+        +BlockStyle style
+        +layout() Fragment
+    }
+    Block <|-- Paragraph
+    Block <|-- Table
+    Table "1" *-- "*" Cell : 持つ
+    Paragraph ..> FontSet : 使う
+```
+
+# ER 図
+
+```mermaid
+erDiagram
+    著者 ||--o{ 原稿 : 書く
+    原稿 ||--|{ 章 : 含む
+    原稿 {
+        int 番号 PK
+        string 題名
+        int 著者 FK
+    }
+```
+
+# ガントチャート
+
+```mermaid
+gantt
+    title 刊行までの日程
+    dateFormat YYYY-MM-DD
+    axisFormat %m/%d
+    section 原稿
+    執筆 :done, w1, 2026-01-05, 10d
+    推敲 :active, w2, after w1, 5d
+    section 制作
+    組版 :crit, after w2, 7d
+    校正 :4d
+    入稿 :milestone, 2026-02-06, 0d
+```
+
+# 対応していない図
+
+未対応の図の種類（ここではユーザージャーニー）や構文エラーは、警告を出してコードのまま組む。
+
+```mermaid
+journey
+    title 一日
+    section 朝
+      起きる: 3: 私
 ```

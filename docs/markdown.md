@@ -206,11 +206,20 @@ flowchart TD
 - `flowchart` / `graph`（向き TB / TD / BT / LR / RL）。ノードの形 `[]` `()` `([])` `[[]]` `[()]` `(())` `{}` `{{}}` `[//]` `>]` など、
   線 `-->` `---` `-.->` `==>` `~~~` `--o` `--x` `<-->`、線のラベル（`-->|文字|` / `-- 文字 -->`）、`A & B --> C`。
   `subgraph id [見出し]` 〜 `end` は枠で囲みます（入れ子可）。subgraph の id を線の端に書く（`A --> sub1`）と、線は枠で止まります。
-  subgraph の中の `direction`、`classDef` / `style` / `click` は無視します
+  subgraph の中の `direction` は、枠をまたぐ線が無いときに効きます。`classDef` / `class` / `:::` / `style` / `linkStyle` で
+  塗り・線の色と太さ・破線・文字の色と太字を変えられます（`click` は無視）
 - `sequenceDiagram`。`participant` / `actor`（`as` で別名）、メッセージ（`->>` `-->>` `-x` `-)` など）、`+` / `-` と
   `activate` / `deactivate`、`Note left of` / `right of` / `over`、`loop` / `alt` / `else` / `opt` / `par` / `critical` / `break`、`autonumber`
+- `pie`（`title`、`showData`、`"名前" : 値`）
+- `stateDiagram` / `stateDiagram-v2`。`[*]`、遷移とラベル、`state "名前" as id`、`id : 説明`、複合状態 `state id { … }`（入れ子・`direction`）、
+  `<<fork>>` / `<<join>>` / `<<choice>>`、`note left of` / `right of`
+- `classDiagram`。`class 名前 { … }`（属性・操作・`<<interface>>` などの注釈）、`名前 : メンバー`、ジェネリクス `~T~`、
+  関係 `<|--` `*--` `o--` `-->` `--` `..>` `..|>` `..`（多重度 `"1"` `"*"`、ラベル）、`namespace`、`note` / `note for`
+- `erDiagram`。関係（`||--o{` など。`--` 識別 / `..` 非識別、ラベル）、属性 `型 名前 PK "注釈"`、別名 `p[人]`
+- `gantt`。`title` / `dateFormat` / `axisFormat` / `excludes weekends` / `section`、タスク（`done` / `active` / `crit` / `milestone`、
+  id、開始は日付か `after id`、終了は日付・期間（`3d` `1w` `12h` など）・`until id`）
 
-それ以外の図（`pie` / `classDiagram` / `gantt` など）や構文エラーは、警告を出してコードブロックのまま組みます。
+それ以外の図（`journey` / `mindmap` / `timeline` など）や構文エラーは、警告を出してコードブロックのまま組みます。
 `mermaid: {handler: none}` で常にコードのまま出せます。
 
 ### 表（GFM）

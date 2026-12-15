@@ -110,6 +110,57 @@ int main() {
                    u"    Note over U,V: ここまで 1 往復\n",
                    body, {{"theme", "default"}}, false, bs);
 
+    flow.addObject("mermaid",
+                   u"stateDiagram-v2\n"
+                   u"    [*] --> 待機\n"
+                   u"    待機 --> 組版中 : 依頼\n"
+                   u"    state 組版中 {\n"
+                   u"        [*] --> 段落\n"
+                   u"        段落 --> ページ\n"
+                   u"    }\n"
+                   u"    組版中 --> 待機 : 完了\n"
+                   u"    組版中 --> [*] : 失敗\n",
+                   body, {}, false, bs);
+
+    flow.addObject("mermaid",
+                   u"classDiagram\n"
+                   u"    class Block {\n"
+                   u"        <<abstract>>\n"
+                   u"        +BlockStyle style\n"
+                   u"        +layout() Fragment\n"
+                   u"    }\n"
+                   u"    Block <|-- Paragraph\n"
+                   u"    Block <|-- Table\n"
+                   u"    Table \"1\" *-- \"*\" Cell : 持つ\n",
+                   body, {}, false, bs);
+
+    flow.addObject("mermaid",
+                   u"erDiagram\n"
+                   u"    著者 ||--o{ 原稿 : 書く\n"
+                   u"    原稿 {\n"
+                   u"        int 番号 PK\n"
+                   u"        string 題名\n"
+                   u"    }\n",
+                   body, {}, false, bs);
+
+    flow.addObject("mermaid",
+                   u"pie title 出力\n"
+                   u"    \"PDF\" : 5\n"
+                   u"    \"SVG\" : 3\n"
+                   u"    \"PNG\" : 2\n",
+                   body, {}, false, bs);
+
+    flow.addObject("mermaid",
+                   u"gantt\n"
+                   u"    dateFormat YYYY-MM-DD\n"
+                   u"    axisFormat %m/%d\n"
+                   u"    section 段 3\n"
+                   u"    state :done, s, 2026-12-01, 3d\n"
+                   u"    class :active, c, after s, 3d\n"
+                   u"    er :crit, e, after c, 2d\n"
+                   u"    gantt :after e, 2d\n",
+                   body, {}, false, bs);
+
     page::FlowLayoutOptions opts;
     opts.objects = &reg;
     page::FlowLayouter layouter(fonts);
