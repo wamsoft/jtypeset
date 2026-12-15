@@ -13,6 +13,7 @@
 #include <variant>
 
 #include "mermaid_handler.hpp"
+#include "mermaid_diagrams.hpp"
 #include "mermaid_model.hpp"
 #include "typeset/backend/raster.hpp"
 #include "typeset/font/font_set.hpp"
@@ -140,7 +141,8 @@ TEST_CASE("mermaid: diagramKind") {
     CHECK(diagramKind(u"%% c\n\ngraph TD\nA-->B") == "flowchart");
     CHECK(diagramKind(u"flowchart LR\n") == "flowchart");
     CHECK(diagramKind(u"sequenceDiagram\nA->>B: hi") == "sequence");
-    CHECK(diagramKind(u"classDiagram\n") == "");
+    CHECK(diagramKind(u"classDiagram\n") == "class");
+    CHECK(diagramKind(u"journey\n") == "");
 }
 
 TEST_CASE("mermaid: flowchart の解析") {
@@ -381,7 +383,7 @@ TEST_CASE("mermaid: ハンドラで描く（フォントがあれば）") {
         CHECK(paths > 3);
         CHECK_FALSE(r.fonts.empty());
     }
-    const obj::ObjectResult bad = handlers::renderMermaid(fonts, u"pie\n\"a\": 1", 10.0f, mo);
+    const obj::ObjectResult bad = handlers::renderMermaid(fonts, u"journey\ntitle x\n", 10.0f, mo);
     CHECK_FALSE(bad.ok());
     CHECK(bad.error.find("unsupported") != std::string::npos);
 
@@ -496,4 +498,454 @@ TEST_CASE("mermaid: subgraph をハンドラで描く（フォントがあれば
         if (const auto* p = std::get_if<dl::PathItem>(&it))
             if (p->fill) ++fills;
     CHECK(fills >= 4);   // 枠 + ノード 3 つ
+}
+
+TEST_CASE("mermaid: classDef / class / style / linkStyle") {
+    CHECK(parseCssColor(u"#f9f") == Color{0xFF, 0x99, 0xFF, 255});
+    CHECK(parseCssColor(u"#12345678") == Color{0x12, 0x34, 0x56, 0x78});
+    CHECK(parseCssColor(u"rgb(10, 20, 30)") == Color{10, 20, 30, 255});
+    CHECK(parseCssColor(u"rgba(10,20,30,0.5)")->a == 128);
+    CHECK(parseCssColor(u"Red") == Color{255, 0, 0, 255});
+    CHECK(parseCssColor(u"none")->a == 0);
+    CHECK_FALSE(parseCssColor(u"#12").has_value());
+    CHECK_FALSE(parseCssColor(u"nosuchcolor").has_value());
+
+    Flowchart c;
+    std::string err;
+    REQUIRE(parseFlowchart(u"graph TD\n"
+                           u"  A:::warn --> B\n"
+                           u"  B --> C\n"
+                           u"  subgraph S [枠]\n"
+                           u"    D\n"
+                           u"  end\n"
+                           u"  C --> D\n"
+                           u"  classDef warn fill:#f96,stroke:#333,stroke-width:4px,color:#fff\n"
+                           u"  classDef default fill:#eee\n"
+                           u"  classDef hot,cold font-weight:bold\n"
+                           u"  class B,C hot\n"
+                           u"  style C fill:rgb(0,128,0),stroke-dasharray: 5 5\n"
+                           u"  style S fill:none,stroke:red\n"
+                           u"  linkStyle 1 stroke:#00f,stroke-width:2px,color:blue\n"
+                           u"  linkStyle default stroke:gray\n",
+                           c, err));
+    auto node = [&](const char16_t* id) -> const FlowNode& {
+        for (const FlowNode& n : c.nodes)
+            if (n.id == id) return n;
+        FAIL("no node");
+        return c.nodes[0];
+    };
+    const FlowNode& a = node(u"A");
+    CHECK(a.paint.fill == Color{0xFF, 0x99, 0x66, 255});   // warn が default より後に重なる
+    CHECK(a.paint.strokeWidth == doctest::Approx(4.0f));
+    CHECK(a.paint.color == Color{255, 255, 255, 255});
+    const FlowNode& b = node(u"B");
+    CHECK(b.paint.fill == Color{0xEE, 0xEE, 0xEE, 255});
+    CHECK(b.paint.bold.value_or(false));
+    const FlowNode& cc = node(u"C");
+    CHECK(cc.paint.fill == Color{0, 128, 0, 255});        // style が class より強い
+    CHECK(cc.paint.dash == 1);
+    REQUIRE(c.clusters.size() == 1);
+    CHECK(c.clusters[0].paint.fill->a == 0);
+    CHECK(c.clusters[0].paint.stroke == Color{255, 0, 0, 255});
+    REQUIRE(c.edges.size() == 3);
+    CHECK(c.edges[0].paint.stroke == Color{128, 128, 128, 255});
+    CHECK(c.edges[1].paint.stroke == Color{0, 0, 255, 255});
+    CHECK(c.edges[1].paint.strokeWidth == doctest::Approx(2.0f));
+    CHECK(c.edges[1].paint.color == Color{0, 0, 255, 255});
+
+    // 描画で色が出る（フォントがあれば）
+    font::FontSet fonts;
+    if (!fonts.loadFile("data/NotoSansJP-Regular.otf", "sans-ja")) return;
+    handlers::MermaidOptions mo;
+    mo.family = {"sans-ja"};
+    const obj::ObjectResult r = handlers::renderMermaid(
+        fonts, u"graph LR\nA:::w --> B\nclassDef w fill:#ff0000\nlinkStyle 0 stroke:#0000ff\n", 10.0f, mo);
+    REQUIRE(r.ok());
+    bool redFill = false, blueLine = false;
+    for (const dl::Item& it : r.items)
+        if (const auto* p = std::get_if<dl::PathItem>(&it)) {
+            if (p->fill && p->fill->color == Color{255, 0, 0, 255}) redFill = true;
+            if (p->stroke && p->stroke->color.color == Color{0, 0, 255, 255}) blueLine = true;
+        }
+    CHECK(redFill);
+    CHECK(blueLine);
+}
+
+TEST_CASE("mermaid: subgraph の direction") {
+    // 枠をまたぐ線が無い（subgraph 自身への線だけ）→ 中は LR で組む
+    Flowchart c;
+    std::string err;
+    REQUIRE(parseFlowchart(u"flowchart TB\n"
+                           u"  top[上] --> S\n"
+                           u"  subgraph S [横並び]\n"
+                           u"    direction LR\n"
+                           u"    a[一] --> b[二] --> c[三]\n"
+                           u"    subgraph T [縦]\n"
+                           u"      direction TB\n"
+                           u"      x[甲] --> y[乙]\n"
+                           u"    end\n"
+                           u"    c --> T\n"
+                           u"  end\n"
+                           u"  S --> bottom[下]\n",
+                           c, err));
+    REQUIRE(c.clusters.size() == 2);
+    REQUIRE(c.clusters[0].dir.has_value());
+    CHECK(*c.clusters[0].dir == FlowDir::LR);
+    const FlowLayout lay = layoutFlowchart(c, fixedMeasure, FlowLayoutOptions{10.0f});
+    checkFlowLayout(c, lay);
+    checkClusters(c, lay);
+    auto box = [&](const char16_t* id) {
+        for (size_t i = 0; i < c.nodes.size(); ++i)
+            if (c.nodes[i].id == id) return lay.nodes[i].box;
+        FAIL("no node");
+        return Rect{};
+    };
+    // 一 → 二 → 三 は横に並ぶ（中心の y がそろい、x が増える）
+    CHECK(center(box(u"a")).y == doctest::Approx(center(box(u"b")).y).epsilon(0.01));
+    CHECK(center(box(u"a")).x < center(box(u"b")).x);
+    CHECK(center(box(u"b")).x < center(box(u"c")).x);
+    // 入れ子の TB は縦
+    CHECK(center(box(u"x")).y < center(box(u"y")).y);
+    // 外は TB のまま
+    CHECK(box(u"top").bottom() <= lay.clusters[0].box.y + 0.01f);
+    CHECK(lay.clusters[0].box.bottom() <= box(u"bottom").y + 0.01f);
+
+    // 枠をまたぐ線がある → direction は無視して外の向き（TB）で組む
+    Flowchart d;
+    REQUIRE(parseFlowchart(u"flowchart TB\n"
+                           u"  subgraph S\n"
+                           u"    direction LR\n"
+                           u"    a --> b\n"
+                           u"  end\n"
+                           u"  out --> a\n",
+                           d, err));
+    const FlowLayout ld = layoutFlowchart(d, fixedMeasure, FlowLayoutOptions{10.0f});
+    checkFlowLayout(d, ld);
+    checkClusters(d, ld);
+    CHECK(ld.nodes[0].box.bottom() < ld.nodes[1].box.y);   // a の下に b
+}
+
+TEST_CASE("mermaid: pie") {
+    PieChart p;
+    std::string err;
+    REQUIRE(parsePie(u"pie showData\n  title ペット\n  \"犬\" : 386\n  \"猫\" : 85.5\n  \"鳥\" : 15\n", p, err));
+    CHECK(p.showData);
+    CHECK(p.title == u"ペット");
+    REQUIRE(p.slices.size() == 3);
+    CHECK(p.slices[1].label == u"猫");
+    CHECK(p.slices[1].value == doctest::Approx(85.5));
+    CHECK(diagramKind(u"pie title x\n\"a\": 1") == "pie");
+    PieChart q;
+    REQUIRE(parsePie(u"pie title 題\n\"a\": 1\n", q, err));
+    CHECK(q.title == u"題");
+    CHECK_FALSE(parsePie(u"pie\n\"a\" : x\n", q, err));
+    CHECK_FALSE(parsePie(u"pie\na : 1\n", q, err));
+
+    const PieLayout L = layoutPie(p, fixedMeasure, 10.0f);
+    REQUIRE(L.slices.size() == 3);
+    // 値の大きい順に 12 時から時計回りで一周
+    CHECK(L.slices[0].a0 == doctest::Approx(0.0f));
+    CHECK(L.slices.back().a1 == doctest::Approx(6.2831853f).epsilon(1e-4));
+    CHECK(L.slices[0].color == 0);
+    CHECK(L.slices[1].color == 1);
+    float sum = 0.0f;
+    for (const auto& s : L.slices) sum += s.a1 - s.a0;
+    CHECK(sum == doctest::Approx(6.2831853f).epsilon(1e-4));
+    CHECK(L.slices[0].percent == u"79%");
+    CHECK(L.legend[0] == u"犬 [386]");
+    // 全部が図の中、凡例は円と重ならない
+    const Rect all{0, 0, L.size.w, L.size.h};
+    const Rect circle{L.center.x - L.radius, L.center.y - L.radius, 2 * L.radius, 2 * L.radius};
+    CHECK(contains(all, circle));
+    CHECK(contains(all, L.titleBox));
+    for (size_t k = 0; k < L.swatches.size(); ++k) {
+        CHECK(contains(all, L.legendText[k]));
+        CHECK_FALSE(overlaps(circle, L.swatches[k]));
+        CHECK_FALSE(overlaps(L.titleBox, L.legendText[k]));
+    }
+}
+
+TEST_CASE("mermaid: stateDiagram") {
+    StateDiagram d;
+    std::string err;
+    REQUIRE(parseState(u"stateDiagram-v2\n"
+                       u"  [*] --> 待機\n"
+                       u"  待機 --> 実行 : 開始\n"
+                       u"  state 実行 {\n"
+                       u"    direction LR\n"
+                       u"    [*] --> 読む\n"
+                       u"    読む --> 書く\n"
+                       u"    書く --> [*]\n"
+                       u"  }\n"
+                       u"  実行 --> 判定\n"
+                       u"  state 判定 <<choice>>\n"
+                       u"  判定 --> 待機 : 続ける\n"
+                       u"  判定 --> 分ける : 並行\n"
+                       u"  state 分ける <<fork>>\n"
+                       u"  分ける --> A\n"
+                       u"  分ける --> B\n"
+                       u"  state \"長い名前の状態\" as A\n"
+                       u"  B : 説明の 1 行目\n"
+                       u"  B : 説明の 2 行目\n"
+                       u"  A --> 合流\n"
+                       u"  B --> 合流\n"
+                       u"  state 合流 <<join>>\n"
+                       u"  合流 --> [*]\n"
+                       u"  note right of 待機 : 最初の状態\n"
+                       u"  note left of B\n"
+                       u"    複数行の\n"
+                       u"    注記\n"
+                       u"  end note\n"
+                       u"  classDef bad fill:#f00\n"
+                       u"  class A bad\n",
+                       d, err));
+    REQUIRE(d.composites.size() == 1);
+    CHECK(d.composites[0].dir == FlowDir::LR);
+    int starts = 0, ends = 0, notes = 0;
+    for (const StateNode& n : d.nodes) {
+        if (n.kind == StateKind::Start) ++starts;
+        if (n.kind == StateKind::End) ++ends;
+        if (n.kind == StateKind::Note) ++notes;
+    }
+    CHECK(starts == 2);     // 最上位と「実行」の中
+    CHECK(ends == 2);
+    CHECK(notes == 2);
+    auto node = [&](const char16_t* id) -> const StateNode& {
+        for (const StateNode& n : d.nodes)
+            if (n.id == id) return n;
+        FAIL("no state");
+        return d.nodes[0];
+    };
+    CHECK(node(u"A").label == u"長い名前の状態");
+    CHECK(node(u"B").desc.size() == 2);
+    CHECK(node(u"判定").kind == StateKind::Choice);
+    CHECK(node(u"分ける").kind == StateKind::Fork);
+    CHECK(node(u"読む").parent == 0);
+    // 「実行」は複合状態への線になる（同じ id の状態は残らない）
+    int toComposite = 0, fromComposite = 0;
+    for (const StateTransition& t : d.transitions) {
+        if (t.toComposite == 0) ++toComposite;
+        if (t.fromComposite == 0) ++fromComposite;
+    }
+    CHECK(toComposite == 1);
+    CHECK(fromComposite == 1);
+    for (const StateNode& n : d.nodes) CHECK(n.id != u"実行");
+
+    const Flowchart f = stateToFlowchart(d, fixedMeasure, 10.0f);
+    REQUIRE(f.clusters.size() == 1);
+    for (const FlowNode& n : f.nodes) CHECK(n.fixedSize.w > 0.0f);
+    const FlowLayout lay = layoutFlowchart(f, fixedMeasure, FlowLayoutOptions{10.0f});
+    checkFlowLayout(f, lay);
+    checkClusters(f, lay);
+
+    StateDiagram bad;
+    CHECK_FALSE(parseState(u"stateDiagram\nstate X {\nA\n", bad, err));
+    CHECK_FALSE(parseState(u"stateDiagram\n}\n", bad, err));
+    CHECK(diagramKind(u"stateDiagram-v2\n") == "state");
+}
+
+
+TEST_CASE("mermaid: classDiagram") {
+    ClassDiagram d;
+    std::string err;
+    REQUIRE(parseClass(u"classDiagram\n"
+                       u"  class 動物 {\n"
+                       u"    <<abstract>>\n"
+                       u"    +String 名前\n"
+                       u"    +int 年齢$\n"
+                       u"    +鳴く()* void\n"
+                       u"  }\n"
+                       u"  動物 <|-- 犬\n"
+                       u"  動物 <|-- 猫\n"
+                       u"  犬 \"1\" *-- \"4\" 脚 : 持つ\n"
+                       u"  猫 o-- 首輪\n"
+                       u"  犬 ..> 骨 : 食べる\n"
+                       u"  インタフェース ..|> 実装\n"
+                       u"  A -- B\n"
+                       u"  C .. D\n"
+                       u"  <<interface>> インタフェース\n"
+                       u"  犬 : +走る() void\n"
+                       u"  class 箱~T~\n"
+                       u"  class E[\"表示名\"]\n"
+                       u"  namespace 道具 {\n"
+                       u"    class 首輪\n"
+                       u"    class 骨\n"
+                       u"  }\n"
+                       u"  note for 犬 \"よく吠える\"\n"
+                       u"  classDef hot fill:#f96\n"
+                       u"  cssClass \"猫\" hot\n",
+                       d, err));
+    auto node = [&](const char16_t* id) -> const ClassNode& {
+        for (const ClassNode& n : d.nodes)
+            if (!n.note && n.id == id) return n;
+        FAIL("no class");
+        return d.nodes[0];
+    };
+    const ClassNode& animal = node(u"動物");
+    REQUIRE(animal.annotations.size() == 1);
+    CHECK(animal.annotations[0] == u"abstract");
+    REQUIRE(animal.attributes.size() == 2);
+    CHECK(animal.attributes[1] == u"+int 年齢");
+    REQUIRE(animal.methods.size() == 1);
+    CHECK(animal.methods[0] == u"+鳴く() void");
+    CHECK(node(u"犬").methods.size() == 1);
+    CHECK(node(u"箱").label == u"箱<T>");
+    CHECK(node(u"E").label == u"表示名");
+    CHECK(node(u"インタフェース").annotations.size() == 1);
+    CHECK(node(u"首輪").ns == 0);
+    CHECK(node(u"猫").classes.size() == 1);
+    // 関係
+    auto rel = [&](const char16_t* a, const char16_t* b) -> const ClassRelation& {
+        for (const ClassRelation& r : d.relations)
+            if (d.nodes[r.from].id == a && d.nodes[r.to].id == b) return r;
+        FAIL("no relation");
+        return d.relations[0];
+    };
+    CHECK(rel(u"動物", u"犬").endFrom == RelEnd::Triangle);
+    CHECK(rel(u"動物", u"犬").endTo == RelEnd::None);
+    const ClassRelation& legs = rel(u"犬", u"脚");
+    CHECK(legs.endFrom == RelEnd::DiamondFilled);
+    CHECK(legs.cardFrom == u"1");
+    CHECK(legs.cardTo == u"4");
+    CHECK(legs.label == u"持つ");
+    CHECK(rel(u"猫", u"首輪").endFrom == RelEnd::DiamondOpen);
+    CHECK(rel(u"犬", u"骨").endTo == RelEnd::Arrow);
+    CHECK(rel(u"犬", u"骨").dashed);
+    CHECK(rel(u"インタフェース", u"実装").endTo == RelEnd::Triangle);
+    CHECK(rel(u"A", u"B").endTo == RelEnd::None);
+    CHECK_FALSE(rel(u"A", u"B").dashed);
+    CHECK(rel(u"C", u"D").dashed);
+
+    // 箱の区画と層状配置
+    const ClassBoxMetrics m = classBoxMetrics(animal, fixedMeasure, fixedMeasure, 10.0f);
+    CHECK(m.size.h == doctest::Approx(m.headerH + m.attrH + m.methodH));
+    CHECK(m.size.w >= 6.0f * 10 + 16.0f);   // 「+鳴く() void」が収まる幅
+    const Flowchart f = classToFlowchart(d, fixedMeasure, fixedMeasure, 10.0f);
+    REQUIRE(f.clusters.size() == 1);
+    const FlowLayout lay = layoutFlowchart(f, fixedMeasure, FlowLayoutOptions{10.0f});
+    checkFlowLayout(f, lay);
+    checkClusters(f, lay);
+    // 親が上（動物 <|-- 犬）
+    CHECK(lay.nodes[0].box.bottom() < lay.nodes[1].box.y);
+
+    ClassDiagram bad;
+    CHECK_FALSE(parseClass(u"classDiagram\nclass A {\n+x\n", bad, err));
+    CHECK(diagramKind(u"classDiagram\n") == "class");
+}
+
+TEST_CASE("mermaid: erDiagram") {
+    ErDiagram d;
+    std::string err;
+    REQUIRE(parseEr(u"erDiagram\n"
+                    u"  顧客 ||--o{ 注文 : する\n"
+                    u"  注文 ||--|{ LINE-ITEM : \"含む\"\n"
+                    u"  顧客 }|..|{ 配送先 : 使う\n"
+                    u"  p[人] |o--o| 顧客 : なる\n"
+                    u"  顧客 {\n"
+                    u"    string 名前 PK \"主キー\"\n"
+                    u"    string 住所\n"
+                    u"    int 店 FK\n"
+                    u"  }\n"
+                    u"  注文 {\n"
+                    u"    int 番号 PK\n"
+                    u"  }\n",
+                    d, err));
+    REQUIRE(d.entities.size() == 5);
+    CHECK(d.entities[2].id == u"LINE-ITEM");
+    CHECK(d.entities[4].label == u"人");
+    REQUIRE(d.relations.size() == 4);
+    CHECK(d.relations[0].cardFrom == ErCard::ExactlyOne);
+    CHECK(d.relations[0].cardTo == ErCard::ZeroOrMore);
+    CHECK(d.relations[0].label == u"する");
+    CHECK(d.relations[1].cardTo == ErCard::OneOrMore);
+    CHECK(d.relations[1].label == u"含む");
+    CHECK(d.relations[2].cardFrom == ErCard::OneOrMore);
+    CHECK_FALSE(d.relations[2].identifying);
+    CHECK(d.relations[3].cardFrom == ErCard::ZeroOrOne);
+    CHECK(d.relations[3].cardTo == ErCard::ZeroOrOne);
+    REQUIRE(d.entities[0].attributes.size() == 3);
+    CHECK(d.entities[0].attributes[0].keys == u"PK");
+    CHECK(d.entities[0].attributes[0].comment == u"主キー");
+    CHECK(d.entities[0].attributes[2].keys == u"FK");
+
+    const ErBoxMetrics m = erBoxMetrics(d.entities[0], fixedMeasure, fixedMeasure, 10.0f);
+    float tw = 0.0f;
+    for (float w : m.colW)
+        if (w > 0.0f) tw += w + 2 * m.padX;
+    CHECK(tw == doctest::Approx(m.size.w));     // 表は箱の幅
+    float h = m.headerH;
+    for (float r : m.rowH) h += r;
+    CHECK(h == doctest::Approx(m.size.h));
+    const Flowchart f = erToFlowchart(d, fixedMeasure, fixedMeasure, 10.0f);
+    const FlowLayout lay = layoutFlowchart(f, fixedMeasure, FlowLayoutOptions{10.0f});
+    checkFlowLayout(f, lay);
+
+    ErDiagram bad;
+    CHECK_FALSE(parseEr(u"erDiagram\nA {\nstring\n}\n", bad, err));
+    CHECK_FALSE(parseEr(u"erDiagram\nA {\n", bad, err));
+    CHECK(diagramKind(u"erDiagram\n") == "er");
+}
+
+TEST_CASE("mermaid: gantt") {
+    GanttChart g;
+    std::string err;
+    REQUIRE(parseGantt(u"gantt\n"
+                       u"  title 計画\n"
+                       u"  dateFormat YYYY-MM-DD\n"
+                       u"  axisFormat %m/%d\n"
+                       u"  section 設計\n"
+                       u"  要件定義 :done, a1, 2026-01-05, 5d\n"
+                       u"  設計 :active, a2, after a1, 1w\n"
+                       u"  section 実装\n"
+                       u"  実装 :crit, b1, after a2, 2026-01-30\n"
+                       u"  試験 :3d\n"
+                       u"  先行 :c1, after b2, 2d\n"
+                       u"  後続 :b2, 2026-02-10, 1d\n"
+                       u"  準備 :p1, 2026-02-01, until b2\n"
+                       u"  リリース :milestone, m1, after c1, 0d\n",
+                       g, err));
+    REQUIRE(g.tasks.size() == 8);
+    CHECK(g.title == u"計画");
+    REQUIRE(g.sections.size() == 2);
+    const double jan5 = 20458.0;    // 2026-01-05 は 1970-01-01 から 20458 日
+    CHECK(g.tasks[0].start == doctest::Approx(jan5));
+    CHECK(g.tasks[0].end == doctest::Approx(jan5 + 5));
+    CHECK(g.tasks[0].done);
+    CHECK(g.tasks[1].start == doctest::Approx(jan5 + 5));    // after a1
+    CHECK(g.tasks[1].end == doctest::Approx(jan5 + 12));
+    CHECK(g.tasks[2].crit);
+    CHECK(g.tasks[2].end == doctest::Approx(jan5 + 25));      // 2026-01-30
+    CHECK(g.tasks[3].start == doctest::Approx(g.tasks[2].end)); // 前のタスクの続き
+    CHECK(g.tasks[4].start == doctest::Approx(jan5 + 37));    // 後ろのタスクを after で指す
+    CHECK(g.tasks[6].end == doctest::Approx(g.tasks[5].start));  // until b2
+    CHECK(g.tasks[7].milestone);
+    CHECK(g.tasks[7].start == doctest::Approx(g.tasks[4].end));
+    CHECK(g.tasks[3].section == 1);
+    CHECK(formatGanttDate(jan5, u"%Y-%m-%d %a %b %e") == u"2026-01-05 Mon Jan 5");
+
+    // 土日を除く: 金曜から 2d は火曜の 0 時まで
+    GanttChart w;
+    REQUIRE(parseGantt(u"gantt\nexcludes weekends\nA :2026-01-09, 2d\n", w, err));
+    CHECK(w.tasks[0].end == doctest::Approx(jan5 + 8));
+
+    const GanttLayout L = layoutGantt(g, fixedMeasure, 10.0f);
+    REQUIRE(L.bars.size() == 8);
+    for (size_t k = 0; k < g.tasks.size(); ++k) {
+        CHECK(L.bars[k].x >= L.chart.x - L.bars[k].h * 0.5f - 0.01f);
+        CHECK(L.bars[k].right() <= L.chart.right() + L.bars[k].h * 0.5f + 0.01f);
+        CHECK(L.taskText[k].right() <= L.size.w);
+        if (k > 0) CHECK(L.bars[k].y > L.bars[k - 1].y);
+    }
+    // 棒の位置は日時に比例
+    const float x0 = L.bars[0].x, x1 = L.bars[1].x;
+    CHECK((x1 - x0) / L.chart.w == doctest::Approx(5.0 / (L.t1 - L.t0)).epsilon(0.001));
+    REQUIRE(L.tickX.size() >= 2);
+    for (size_t k = 1; k < L.tickText.size(); ++k) CHECK(L.tickText[k].x > L.tickText[k - 1].right());
+    CHECK(L.sectionBands.size() == 2);
+
+    GanttChart bad;
+    CHECK_FALSE(parseGantt(u"gantt\nA :after zz, 1d\n", bad, err));
+    CHECK_FALSE(parseGantt(u"gantt\nA :x1, after x2, 1d\nB :x2, after x1, 1d\n", bad, err));
+    CHECK_FALSE(parseGantt(u"gantt\nA :2026-13-01, 1d\n", bad, err));
+    CHECK(diagramKind(u"gantt\n") == "gantt");
 }

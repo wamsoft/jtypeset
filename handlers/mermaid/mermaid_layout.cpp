@@ -303,7 +303,10 @@ bool insideRect(Point p, const Rect& r) {
 
 } // namespace
 
-FlowLayout layoutFlowchart(const Flowchart& chart, const MeasureFn& measure, const FlowLayoutOptions& optIn) {
+namespace {
+
+/// subgraph を入れ子のまま 1 つの層状配置で組む（向きは chart.dir だけ）
+FlowLayout layoutFlat(const Flowchart& chart, const MeasureFn& measure, const FlowLayoutOptions& optIn) {
     FlowLayoutOptions opt = optIn;
     const float fs = opt.fontSize;
     if (opt.nodeSep <= 0.0f) opt.nodeSep = fs * 2.5f;
@@ -328,6 +331,10 @@ FlowLayout layoutFlowchart(const Flowchart& chart, const MeasureFn& measure, con
     std::vector<Size> phys(N);
     for (int i = 0; i < N; ++i) {
         const FlowNode& n = chart.nodes[i];
+        if (n.fixedSize.w > 0.0f) {
+            phys[i] = n.fixedSize;
+            continue;
+        }
         const Size ts = measure(n.label);
         out.nodes[i].textSize = ts;
         phys[i] = shapeSize(n.shape, ts, opt.padX, opt.padY);
@@ -774,7 +781,9 @@ FlowLayout layoutFlowchart(const Flowchart& chart, const MeasureFn& measure, con
                 if (n.border()) {
                     if (clusterLeft[n.cluster] <= clusterRight[n.cluster]) {
                         target = n.kind == LKind::BorderL ? clusterLeft[n.cluster] : clusterRight[n.cluster];
-                        weight = 100.0f;
+                        // 外の線のダミー（重み 8〜16）に押されて層ごとにずれると枠が外のノードに掛かるので、十分重くする。
+                        // 目標は中身から決めるので、重くしても境界が外へ逃げることはない
+                        weight = 1000.0f;
                     }
                 } else if (n.kind == LKind::Label) {
                     const auto& mem = labelMembers[n.cluster];
@@ -950,6 +959,204 @@ FlowLayout layoutFlowchart(const Flowchart& chart, const MeasureFn& measure, con
         c.labelBox.x += dx; c.labelBox.y += dy;
     }
     out.size = Size{bb.x1 - bb.x0 + 2 * margin, bb.y1 - bb.y0 + 2 * margin};
+    return out;
+}
+
+} // namespace
+
+/**
+ * subgraph の direction: 中の向きが外と違い、枠をまたぐ線（subgraph 自身への線を除く）が無い subgraph は
+ * 別に組み、外側ではその大きさの代理のノード 1 つとして組んでから中身をはめ込む（mermaid と同じ条件）。
+ * 枠をまたぐ線があれば direction は無視して外の向きで組む
+ */
+FlowLayout layoutFlowchart(const Flowchart& chart, const MeasureFn& measure, const FlowLayoutOptions& opt) {
+    const int N = static_cast<int>(chart.nodes.size());
+    const int C = static_cast<int>(chart.clusters.size());
+    const std::vector<FlowCluster>& cl = chart.clusters;
+    auto inside = [&](int nodeCluster, int c) {
+        for (int k = nodeCluster; k >= 0; k = cl[k].parent)
+            if (k == c) return true;
+        return false;
+    };
+    // 実効の向き
+    std::vector<FlowDir> eff(C);
+    for (int c = 0; c < C; ++c) {
+        std::vector<int> chain;
+        for (int k = c; k >= 0; k = cl[k].parent) chain.push_back(k);
+        FlowDir d = chart.dir;
+        for (auto it = chain.rbegin(); it != chain.rend(); ++it)
+            if (cl[*it].dir) d = *cl[*it].dir;
+        eff[c] = d;
+    }
+    // たたむ subgraph（たたむ祖先を持たない一番外側だけ）
+    std::vector<bool> collapse(C, false);
+    for (int c = 0; c < C; ++c) {
+        if (!cl[c].dir) continue;
+        const FlowDir outer = cl[c].parent >= 0 ? eff[cl[c].parent] : chart.dir;
+        if (*cl[c].dir == outer) continue;
+        bool any = false, crossing = false;
+        for (int i = 0; i < N; ++i)
+            if (inside(chart.nodes[i].cluster, c)) any = true;
+        for (const FlowEdge& e : chart.edges) {
+            const bool a = inside(chart.nodes[e.from].cluster, c), b = inside(chart.nodes[e.to].cluster, c);
+            if (a == b) continue;
+            if ((a && e.fromCluster == c) || (b && e.toCluster == c)) continue;
+            crossing = true;
+        }
+        if (any && !crossing) collapse[c] = true;
+    }
+    for (int c = 0; c < C; ++c)
+        for (int k = cl[c].parent; k >= 0 && collapse[c]; k = cl[k].parent)
+            if (collapse[k]) collapse[c] = false;
+    if (std::find(collapse.begin(), collapse.end(), true) == collapse.end()) return layoutFlat(chart, measure, opt);
+
+    const float fs = opt.fontSize;
+    const float pad = opt.clusterPad > 0.0f ? opt.clusterPad : fs * 0.8f;
+    const float labelPad = fs * 0.25f;
+    auto ownerCollapsed = [&](int nodeCluster) {
+        for (int k = nodeCluster; k >= 0; k = cl[k].parent)
+            if (collapse[k]) return k;
+        return -1;
+    };
+
+    // 外側の図: たたんだ subgraph の中身を代理のノードに置き換える
+    Flowchart outer;
+    outer.dir = chart.dir;
+    std::vector<int> clusterMap(C, -1);
+    for (int c = 0; c < C; ++c) {
+        if (collapse[c] || ownerCollapsed(cl[c].parent) >= 0) continue;
+        FlowCluster oc = cl[c];
+        clusterMap[c] = static_cast<int>(outer.clusters.size());
+        outer.clusters.push_back(oc);
+    }
+    for (FlowCluster& oc : outer.clusters)
+        if (oc.parent >= 0) oc.parent = clusterMap[oc.parent];
+    std::vector<int> nodeMap(N, -1);
+    for (int i = 0; i < N; ++i) {
+        if (ownerCollapsed(chart.nodes[i].cluster) >= 0) continue;
+        FlowNode n = chart.nodes[i];
+        if (n.cluster >= 0) n.cluster = clusterMap[n.cluster];
+        nodeMap[i] = static_cast<int>(outer.nodes.size());
+        outer.nodes.push_back(n);
+    }
+    struct Sub {
+        int cluster;
+        int proxy;
+        std::vector<int> nodes;     // 元の番号
+        std::vector<int> edges;
+        std::vector<int> clusters;  // 子孫の subgraph（元の番号）
+        FlowLayout lay;
+        Size label;
+        Point offset;               // 中身の左上（外側の図の座標）
+    };
+    std::vector<Sub> subs;
+    std::vector<int> subOf(C, -1);
+    for (int c = 0; c < C; ++c) {
+        if (!collapse[c]) continue;
+        Sub sb;
+        sb.cluster = c;
+        Flowchart inner;
+        inner.dir = *cl[c].dir;
+        std::vector<int> innerCluster(C, -1);
+        for (int k = 0; k < C; ++k)
+            if (k != c && inside(k, c)) {
+                FlowCluster ic = cl[k];
+                innerCluster[k] = static_cast<int>(inner.clusters.size());
+                sb.clusters.push_back(k);
+                inner.clusters.push_back(ic);
+            }
+        for (FlowCluster& ic : inner.clusters) ic.parent = ic.parent == c ? -1 : innerCluster[ic.parent];
+        std::vector<int> innerNode(N, -1);
+        for (int i = 0; i < N; ++i)
+            if (inside(chart.nodes[i].cluster, c)) {
+                FlowNode n = chart.nodes[i];
+                n.cluster = n.cluster == c ? -1 : innerCluster[n.cluster];
+                innerNode[i] = static_cast<int>(inner.nodes.size());
+                sb.nodes.push_back(i);
+                inner.nodes.push_back(n);
+            }
+        for (size_t e = 0; e < chart.edges.size(); ++e) {
+            const FlowEdge& ed = chart.edges[e];
+            if (innerNode[ed.from] < 0 || innerNode[ed.to] < 0) continue;
+            if (ed.fromCluster == c || ed.toCluster == c) continue;
+            FlowEdge ie = ed;
+            ie.from = innerNode[ed.from];
+            ie.to = innerNode[ed.to];
+            if (ie.fromCluster >= 0) ie.fromCluster = innerCluster[ie.fromCluster];
+            if (ie.toCluster >= 0) ie.toCluster = innerCluster[ie.toCluster];
+            sb.edges.push_back(static_cast<int>(e));
+            inner.edges.push_back(ie);
+        }
+        sb.lay = layoutFlowchart(inner, measure, opt);  // 入れ子の direction は再帰で
+        const Size ts = cl[c].label.empty() ? Size{0.0f, fs * 0.5f} : measure(cl[c].label);
+        sb.label = Size{ts.w + 2 * labelPad, ts.h + labelPad};
+        FlowNode proxy;
+        proxy.id = cl[c].id;
+        proxy.shaped = true;
+        proxy.cluster = cl[c].parent >= 0 ? clusterMap[cl[c].parent] : -1;
+        proxy.fixedSize = Size{std::max(sb.lay.size.w + pad, sb.label.w + 2 * pad),
+                               pad * 0.3f + sb.label.h + sb.lay.size.h + pad * 0.5f};
+        sb.proxy = static_cast<int>(outer.nodes.size());
+        outer.nodes.push_back(proxy);
+        subOf[c] = static_cast<int>(subs.size());
+        subs.push_back(std::move(sb));
+    }
+    std::vector<int> outerEdge(chart.edges.size(), -1);
+    for (size_t e = 0; e < chart.edges.size(); ++e) {
+        const FlowEdge& ed = chart.edges[e];
+        const int ca = ownerCollapsed(chart.nodes[ed.from].cluster), cb = ownerCollapsed(chart.nodes[ed.to].cluster);
+        if (ca >= 0 && ca == cb) continue;  // 中の線
+        FlowEdge oe = ed;
+        oe.from = ca >= 0 ? subs[subOf[ca]].proxy : nodeMap[ed.from];
+        oe.to = cb >= 0 ? subs[subOf[cb]].proxy : nodeMap[ed.to];
+        if (ca >= 0) oe.fromCluster = -1;   // 代理の枠そのものが subgraph の枠
+        else if (oe.fromCluster >= 0) oe.fromCluster = clusterMap[oe.fromCluster];
+        if (cb >= 0) oe.toCluster = -1;
+        else if (oe.toCluster >= 0) oe.toCluster = clusterMap[oe.toCluster];
+        outerEdge[e] = static_cast<int>(outer.edges.size());
+        outer.edges.push_back(oe);
+    }
+    const FlowLayout ol = layoutFlat(outer, measure, opt);
+
+    FlowLayout out;
+    out.nodes.resize(N);
+    out.edges.resize(chart.edges.size());
+    out.clusters.resize(C);
+    out.size = ol.size;
+    out.crossings = ol.crossings;
+    for (int i = 0; i < N; ++i)
+        if (nodeMap[i] >= 0) out.nodes[i] = ol.nodes[nodeMap[i]];
+    for (int c = 0; c < C; ++c)
+        if (clusterMap[c] >= 0) out.clusters[c] = ol.clusters[clusterMap[c]];
+    for (size_t e = 0; e < chart.edges.size(); ++e)
+        if (outerEdge[e] >= 0) out.edges[e] = ol.edges[outerEdge[e]];
+    auto shift = [](Rect r, Point d) { return Rect{r.x + d.x, r.y + d.y, r.w, r.h}; };
+    for (Sub& sb : subs) {
+        const Rect box = ol.nodes[sb.proxy].box;
+        PlacedCluster& pc = out.clusters[sb.cluster];
+        pc.empty = false;
+        pc.box = box;
+        pc.labelBox = Rect{box.x + (box.w - sb.label.w) * 0.5f, box.y + pad * 0.3f, sb.label.w, sb.label.h};
+        const Point d{box.x + (box.w - sb.lay.size.w) * 0.5f, box.y + pad * 0.3f + sb.label.h};
+        for (size_t k = 0; k < sb.nodes.size(); ++k) {
+            PlacedNode pn = sb.lay.nodes[k];
+            pn.box = shift(pn.box, d);
+            out.nodes[sb.nodes[k]] = pn;
+        }
+        for (size_t k = 0; k < sb.clusters.size(); ++k) {
+            PlacedCluster c = sb.lay.clusters[k];
+            c.box = shift(c.box, d);
+            c.labelBox = shift(c.labelBox, d);
+            out.clusters[sb.clusters[k]] = c;
+        }
+        for (size_t k = 0; k < sb.edges.size(); ++k) {
+            PlacedEdge pe = sb.lay.edges[k];
+            for (Point& p : pe.points) { p.x += d.x; p.y += d.y; }
+            pe.labelBox = shift(pe.labelBox, d);
+            out.edges[sb.edges[k]] = pe;
+        }
+        out.crossings += sb.lay.crossings;
+    }
     return out;
 }
 

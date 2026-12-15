@@ -18,10 +18,12 @@
  * 対応:
  *  - flowchart / graph（TB / TD / BT / LR / RL）。ノード形: [] () ([]) [[]] [()] (()) ((())) {} {{}} [//] [\\] [/\] [\/] >]
  *    線: --> --- -.-> -.- ==> === ~~~ --o --x <-->、長さ（--->）、ラベル（-->|t| / -- t -->）、A & B --> C、連鎖
- *    subgraph（入れ子可）は枠で囲む。classDef / style / click は読み飛ばす
+ *    subgraph（入れ子可・direction）は枠で囲む。classDef / class / ::: / style / linkStyle で色と線。click は読み飛ばす
  *  - sequenceDiagram: participant / actor（as 別名）、メッセージ（-> --> ->> -->> -x --x -) --) <<->>）、
  *    +/- と activate / deactivate、Note left of / right of / over、loop / alt / else / opt / par / and /
  *    critical / break / rect、autonumber
+ *  - pie（mermaid_pie.cpp）、stateDiagram（mermaid_state.cpp）、classDiagram（mermaid_class.cpp）、
+ *    erDiagram（mermaid_er.cpp）は Flowchart に写して層状配置で組み、GraphHooks で形を描き分ける。gantt（mermaid_gantt.cpp）
  *
  * params:
  *   theme = "default" | "neutral"
@@ -44,6 +46,9 @@ obj::ObjectHandler makeMermaidHandler(font::FontSet& fonts, MermaidOptions optio
 /// 1 枚組む（ハンドラの中身。テスト・サンプル用）
 obj::ObjectResult renderMermaid(font::FontSet& fonts, const std::u16string& source, float fontSize,
                                 const MermaidOptions& options = {});
+
+/// 解析だけして、組める図なら空文字列、組めなければ理由を返す（Markdown 変換がコードのまま出すかを決める）
+std::string checkMermaid(const std::u16string& source);
 
 } // namespace typeset::handlers
 

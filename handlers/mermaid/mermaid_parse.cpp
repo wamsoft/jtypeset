@@ -6,141 +6,17 @@
  */
 
 #include "mermaid_model.hpp"
+#include "mermaid_text.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <map>
 
 #include "typeset/text/utf.hpp"
 
 namespace typeset::handlers::mermaid {
 
 namespace {
-
-bool isSpace(char16_t c) { return c == u' ' || c == u'\t' || c == u'\r' || c == 0x3000; }
-
-std::u16string trim(const std::u16string& s) {
-    size_t a = 0, b = s.size();
-    while (a < b && isSpace(s[a])) ++a;
-    while (b > a && isSpace(s[b - 1])) --b;
-    return s.substr(a, b - a);
-}
-
-char16_t lower(char16_t c) { return (c >= u'A' && c <= u'Z') ? static_cast<char16_t>(c - u'A' + u'a') : c; }
-
-bool startsWithNoCase(const std::u16string& s, size_t pos, const std::u16string& w) {
-    if (pos + w.size() > s.size()) return false;
-    for (size_t k = 0; k < w.size(); ++k)
-        if (lower(s[pos + k]) != lower(w[k])) return false;
-    return true;
-}
-
-/// 先頭の語（空白まで）を小文字で
-std::u16string firstWord(const std::u16string& s) {
-    size_t e = 0;
-    while (e < s.size() && !isSpace(s[e])) ++e;
-    std::u16string w = s.substr(0, e);
-    for (char16_t& c : w) c = lower(c);
-    return w;
-}
-
-std::u16string restAfterWord(const std::u16string& s) {
-    size_t e = 0;
-    while (e < s.size() && !isSpace(s[e])) ++e;
-    return trim(s.substr(e));
-}
-
-std::vector<std::u16string> splitRawLines(const std::u16string& src) {
-    std::vector<std::u16string> out;
-    std::u16string cur;
-    for (char16_t c : src) {
-        if (c == u'\n') { out.push_back(cur); cur.clear(); }
-        else if (c != u'\r') cur.push_back(c);
-    }
-    out.push_back(cur);
-    return out;
-}
-
-/// mermaid のエンティティ（#quot; #35; など）と最小限の HTML 実体参照を戻す
-std::u16string decodeEntities(const std::u16string& s) {
-    std::u16string out;
-    for (size_t i = 0; i < s.size(); ++i) {
-        const char16_t c = s[i];
-        if ((c == u'#' || c == u'&') && i + 1 < s.size()) {
-            const size_t semi = s.find(u';', i + 1);
-            if (semi != std::u16string::npos && semi - i <= 8) {
-                const std::u16string name = s.substr(i + 1, semi - i - 1);
-                char32_t cp = 0;
-                if (name == u"quot") cp = u'"';
-                else if (name == u"amp") cp = u'&';
-                else if (name == u"lt") cp = u'<';
-                else if (name == u"gt") cp = u'>';
-                else if (name == u"nbsp") cp = 0xA0;
-                else if (!name.empty() && std::all_of(name.begin(), name.end(),
-                                                      [](char16_t d) { return d >= u'0' && d <= u'9'; })) {
-                    for (char16_t d : name) cp = cp * 10 + (d - u'0');
-                } else if (name.size() > 1 && (name[0] == u'x' || name[0] == u'X')) {
-                    for (size_t k = 1; k < name.size(); ++k) {
-                        const char16_t d = name[k];
-                        int v = (d >= u'0' && d <= u'9') ? d - u'0'
-                              : (d >= u'a' && d <= u'f') ? d - u'a' + 10
-                              : (d >= u'A' && d <= u'F') ? d - u'A' + 10 : -1;
-                        if (v < 0) { cp = 0; break; }
-                        cp = cp * 16 + static_cast<char32_t>(v);
-                    }
-                }
-                if (cp != 0) {
-                    if (cp >= 0x10000) {
-                        cp -= 0x10000;
-                        out.push_back(static_cast<char16_t>(0xD800 + (cp >> 10)));
-                        out.push_back(static_cast<char16_t>(0xDC00 + (cp & 0x3FF)));
-                    } else {
-                        out.push_back(static_cast<char16_t>(cp));
-                    }
-                    i = semi;
-                    continue;
-                }
-            }
-        }
-        out.push_back(c);
-    }
-    return out;
-}
-
-/// 引用符を外し、エンティティを戻す
-std::u16string cleanLabel(std::u16string s) {
-    s = trim(s);
-    if (s.size() >= 2 && s.front() == u'"' && s.back() == u'"') s = s.substr(1, s.size() - 2);
-    if (s.size() >= 2 && s.front() == u'`' && s.back() == u'`') s = s.substr(1, s.size() - 2);
-    return decodeEntities(s);
-}
-
-std::string lineError(size_t lineNo, const std::string& msg) {
-    return "line " + std::to_string(lineNo + 1) + ": " + msg;
-}
-
-/// `;` で文に分ける（引用符・括弧・|…| の中は分けない）
-std::vector<std::u16string> splitStatements(const std::u16string& line) {
-    std::vector<std::u16string> out;
-    std::u16string cur;
-    int depth = 0;
-    bool quote = false, pipe = false;
-    for (char16_t c : line) {
-        if (c == u'"') quote = !quote;
-        else if (!quote) {
-            if (c == u'|') pipe = !pipe;
-            else if (c == u'[' || c == u'(' || c == u'{') ++depth;
-            else if ((c == u']' || c == u')' || c == u'}') && depth > 0) --depth;
-            else if (c == u';' && depth == 0 && !pipe) {
-                out.push_back(cur);
-                cur.clear();
-                continue;
-            }
-        }
-        cur.push_back(c);
-    }
-    out.push_back(cur);
-    return out;
-}
 
 //------------------------------------------------------------------------------
 // flowchart
@@ -284,10 +160,13 @@ private:
                 break;
             }
         }
-        // :::class は読み飛ばす
-        if (at(u":::")) {
+        // :::class（複数は ::: を重ねる）
+        std::vector<std::u16string> classes;
+        while (at(u":::")) {
             i_ += 3;
+            const size_t a = i_;
             while (!eof() && isIdChar(i_)) ++i_;
+            if (i_ > a) classes.push_back(s_.substr(a, i_ - a));
         }
 
         for (size_t k = 0; k < chart_.nodes.size(); ++k) {
@@ -297,6 +176,7 @@ private:
                     chart_.nodes[k].label = label;
                     chart_.nodes[k].shaped = true;
                 }
+                for (auto& c : classes) chart_.nodes[k].classes.push_back(c);
                 // 最上位で先に出たノードも、subgraph の中で触れればそこへ移る（mermaid と同じ）
                 if (chart_.nodes[k].cluster < 0) chart_.nodes[k].cluster = cluster_;
                 idx = static_cast<int>(k);
@@ -309,6 +189,7 @@ private:
         n.shape = shape;
         n.shaped = hasShape;
         n.cluster = cluster_;
+        n.classes = std::move(classes);
         chart_.nodes.push_back(std::move(n));
         idx = static_cast<int>(chart_.nodes.size()) - 1;
         return true;
@@ -421,6 +302,127 @@ private:
 
 } // namespace
 
+std::optional<Color> parseCssColor(const std::u16string& textIn) {
+    std::u16string t = trim(textIn);
+    for (char16_t& c : t) c = lower(c);
+    if (t == u"none" || t == u"transparent") return Color{0, 0, 0, 0};
+    auto hexv = [](char16_t c) -> int {
+        if (c >= u'0' && c <= u'9') return c - u'0';
+        if (c >= u'a' && c <= u'f') return c - u'a' + 10;
+        return -1;
+    };
+    if (!t.empty() && t[0] == u'#') {
+        std::vector<int> v;
+        for (size_t k = 1; k < t.size(); ++k) {
+            const int h = hexv(t[k]);
+            if (h < 0) return std::nullopt;
+            v.push_back(h);
+        }
+        auto u8 = [](int x) { return static_cast<uint8_t>(x); };
+        if (v.size() == 3 || v.size() == 4) {
+            Color c{u8(v[0] * 17), u8(v[1] * 17), u8(v[2] * 17), 255};
+            if (v.size() == 4) c.a = u8(v[3] * 17);
+            return c;
+        }
+        if (v.size() == 6 || v.size() == 8) {
+            Color c{u8(v[0] * 16 + v[1]), u8(v[2] * 16 + v[3]), u8(v[4] * 16 + v[5]), 255};
+            if (v.size() == 8) c.a = u8(v[6] * 16 + v[7]);
+            return c;
+        }
+        return std::nullopt;
+    }
+    if (t.compare(0, 4, u"rgb(") == 0 || t.compare(0, 5, u"rgba(") == 0) {
+        const size_t a = t.find(u'('), b = t.find(u')');
+        if (b == std::u16string::npos) return std::nullopt;
+        std::vector<float> v;
+        std::u16string cur;
+        for (size_t k = a + 1; k <= b; ++k) {
+            const char16_t c = t[k];
+            if (c == u',' || c == u')' || c == u' ' || c == u'/') {
+                if (!cur.empty()) {
+                    try {
+                        v.push_back(std::stof(text::utf16ToUtf8(cur)) * (cur.back() == u'%' ? 2.55f : 1.0f));
+                    } catch (...) {
+                        return std::nullopt;
+                    }
+                    cur.clear();
+                }
+            } else if ((c >= u'0' && c <= u'9') || c == u'.' || c == u'%') {
+                cur.push_back(c);
+            } else {
+                return std::nullopt;
+            }
+        }
+        if (v.size() < 3) return std::nullopt;
+        auto cl = [](float x) { return static_cast<uint8_t>(std::max(0.0f, std::min(255.0f, x + 0.5f))); };
+        Color c{cl(v[0]), cl(v[1]), cl(v[2]), 255};
+        if (v.size() >= 4) c.a = cl(v[3] <= 1.0f ? v[3] * 255.0f : v[3]);
+        return c;
+    }
+    static const std::pair<const char16_t*, uint32_t> named[] = {
+        {u"black", 0x000000}, {u"white", 0xFFFFFF}, {u"red", 0xFF0000}, {u"green", 0x008000}, {u"blue", 0x0000FF},
+        {u"yellow", 0xFFFF00}, {u"orange", 0xFFA500}, {u"purple", 0x800080}, {u"pink", 0xFFC0CB}, {u"gray", 0x808080},
+        {u"grey", 0x808080}, {u"silver", 0xC0C0C0}, {u"maroon", 0x800000}, {u"navy", 0x000080}, {u"teal", 0x008080},
+        {u"olive", 0x808000}, {u"lime", 0x00FF00}, {u"aqua", 0x00FFFF}, {u"cyan", 0x00FFFF}, {u"fuchsia", 0xFF00FF},
+        {u"magenta", 0xFF00FF}, {u"brown", 0xA52A2A}, {u"gold", 0xFFD700}, {u"violet", 0xEE82EE}, {u"indigo", 0x4B0082},
+        {u"coral", 0xFF7F50}, {u"salmon", 0xFA8072}, {u"tomato", 0xFF6347}, {u"khaki", 0xF0E68C}, {u"beige", 0xF5F5DC},
+        {u"ivory", 0xFFFFF0}, {u"lavender", 0xE6E6FA}, {u"tan", 0xD2B48C}, {u"crimson", 0xDC143C},
+        {u"darkgray", 0xA9A9A9}, {u"darkgrey", 0xA9A9A9}, {u"lightgray", 0xD3D3D3}, {u"lightgrey", 0xD3D3D3},
+        {u"darkred", 0x8B0000}, {u"darkgreen", 0x006400}, {u"darkblue", 0x00008B}, {u"darkorange", 0xFF8C00},
+        {u"lightblue", 0xADD8E6}, {u"lightgreen", 0x90EE90}, {u"lightyellow", 0xFFFFE0}, {u"lightpink", 0xFFB6C1},
+        {u"skyblue", 0x87CEEB}, {u"steelblue", 0x4682B4}, {u"royalblue", 0x4169E1}, {u"dodgerblue", 0x1E90FF},
+        {u"forestgreen", 0x228B22}, {u"seagreen", 0x2E8B57}, {u"limegreen", 0x32CD32}, {u"orchid", 0xDA70D6},
+        {u"plum", 0xDDA0DD}, {u"chocolate", 0xD2691E}, {u"firebrick", 0xB22222}, {u"wheat", 0xF5DEB3},
+        {u"whitesmoke", 0xF5F5F5}, {u"gainsboro", 0xDCDCDC}, {u"slategray", 0x708090}, {u"slategrey", 0x708090},
+    };
+    for (const auto& [name, v] : named)
+        if (t == name) return Color{static_cast<uint8_t>(v >> 16), static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v), 255};
+    return std::nullopt;
+}
+
+StyleProps parseStyleProps(const std::u16string& text) {
+    StyleProps sp;
+    // `,` で分ける（rgb( , , ) の中は分けない）。`;` も区切りとして受ける
+    std::vector<std::u16string> items;
+    std::u16string cur;
+    int depth = 0;
+    for (char16_t c : text) {
+        if (c == u'(') ++depth;
+        else if (c == u')' && depth > 0) --depth;
+        if ((c == u',' || c == u';') && depth == 0) {
+            items.push_back(cur);
+            cur.clear();
+        } else {
+            cur.push_back(c);
+        }
+    }
+    items.push_back(cur);
+    for (const std::u16string& raw : items) {
+        const size_t colon = raw.find(u':');
+        if (colon == std::u16string::npos) continue;
+        std::u16string key = trim(raw.substr(0, colon));
+        for (char16_t& c : key) c = lower(c);
+        std::u16string val = trim(raw.substr(colon + 1));
+        const size_t imp = val.find(u'!');
+        if (imp != std::u16string::npos) val = trim(val.substr(0, imp));
+        if (key == u"fill" || key == u"background" || key == u"background-color") sp.fill = parseCssColor(val);
+        else if (key == u"stroke" || key == u"border-color") sp.stroke = parseCssColor(val);
+        else if (key == u"color") sp.color = parseCssColor(val);
+        else if (key == u"stroke-width") {
+            std::string v = text::utf16ToUtf8(val);
+            try { sp.strokeWidth = std::max(0.0f, std::stof(v)); } catch (...) {}
+        } else if (key == u"stroke-dasharray") {
+            std::string v = text::utf16ToUtf8(val);
+            float a = 0.0f;
+            try { a = std::stof(v); } catch (...) {}
+            sp.dash = (val == u"none" || a <= 0.0f) ? 0 : 1;
+        } else if (key == u"font-weight") {
+            sp.bold = val == u"bold" || val == u"bolder" || (!val.empty() && val[0] >= u'6' && val[0] <= u'9');
+        }
+    }
+    return sp;
+}
+
 std::vector<std::u16string> splitLines(const std::u16string& text) {
     std::vector<std::u16string> out;
     std::u16string cur;
@@ -456,6 +458,11 @@ std::string diagramKind(const std::u16string& src) {
             w.compare(0, 6, u"graph;") == 0)
             return "flowchart";
         if (w == u"sequencediagram") return "sequence";
+        if (w == u"pie") return "pie";
+        if (w == u"statediagram" || w == u"statediagram-v2") return "state";
+        if (w == u"classdiagram" || w == u"classdiagram-v2") return "class";
+        if (w == u"erdiagram") return "er";
+        if (w == u"gantt") return "gantt";
         return std::string();
     }
     return std::string();
@@ -480,13 +487,24 @@ void resolveClusterEdges(Flowchart& f) {
         for (int n = 0; n < static_cast<int>(f.nodes.size()); ++n)
             if (f.nodes[n].id == f.clusters[c].id && !f.nodes[n].shaped) { victim = n; break; }
         if (victim < 0) continue;
-        int rep = -1;
+        // 代表: 入る線は中の最初のノード、出る線は中の最後のノード（層の上端・下端に来やすい）
+        // 入れ子の subgraph の名前で作られた仮のノード（後で消える）は代表にしない
+        auto placeholder = [&](int n) {
+            if (f.nodes[n].shaped) return false;
+            for (const FlowCluster& k : f.clusters)
+                if (k.id == f.nodes[n].id) return true;
+            return false;
+        };
+        int first = -1, last = -1;
         for (int n = 0; n < static_cast<int>(f.nodes.size()); ++n)
-            if (n != victim && f.nodes[n].cluster >= 0 && inCluster(f, f.nodes[n].cluster, c)) { rep = n; break; }
-        if (rep < 0) continue;      // 中身の無い subgraph: ノードのまま残す
+            if (n != victim && f.nodes[n].cluster >= 0 && inCluster(f, f.nodes[n].cluster, c) && !placeholder(n)) {
+                if (first < 0) first = n;
+                last = n;
+            }
+        if (first < 0) continue;    // 中身の無い subgraph: ノードのまま残す
         for (FlowEdge& e : f.edges) {
-            if (e.from == victim) { e.from = rep; e.fromCluster = c; }
-            if (e.to == victim) { e.to = rep; e.toCluster = c; }
+            if (e.from == victim) { e.from = last; e.fromCluster = c; }
+            if (e.to == victim) { e.to = first; e.toCluster = c; }
         }
         f.nodes.erase(f.nodes.begin() + victim);
         for (FlowEdge& e : f.edges) {
@@ -511,6 +529,10 @@ bool parseFlowchart(const std::u16string& src, Flowchart& out, std::string& erro
     out = Flowchart{};
     bool header = false;
     std::vector<int> clusterStack;
+    std::map<std::u16string, std::vector<std::u16string>> idClasses;
+    std::map<std::u16string, StyleProps> idStyles;
+    std::map<int, StyleProps> linkStyles;
+    StyleProps linkDefault;
     const std::vector<std::u16string> lines = splitRawLines(src);
     for (size_t ln = 0; ln < lines.size(); ++ln) {
         std::u16string line = trim(lines[ln]);
@@ -560,10 +582,61 @@ bool parseFlowchart(const std::u16string& src, Flowchart& out, std::string& erro
                 clusterStack.pop_back();
                 continue;
             }
-            if (w == u"direction" || w == u"classdef" || w == u"class" ||
-                w == u"style" || w == u"linkstyle" || w == u"click" || w == u"acctitle" || w == u"accdescr" ||
+            if (w == u"direction") {
+                if (!clusterStack.empty()) {
+                    std::u16string d = restAfterWord(st);
+                    for (char16_t& ch : d) ch = static_cast<char16_t>(ch >= u'a' && ch <= u'z' ? ch - u'a' + u'A' : ch);
+                    FlowCluster& c = out.clusters[clusterStack.back()];
+                    if (d == u"LR") c.dir = FlowDir::LR;
+                    else if (d == u"RL") c.dir = FlowDir::RL;
+                    else if (d == u"BT") c.dir = FlowDir::BT;
+                    else if (d == u"TB" || d == u"TD") c.dir = FlowDir::TB;
+                }
+                continue;
+            }
+            if (w == u"classdef") {
+                // classDef a,b fill:…
+                const std::u16string rest = restAfterWord(st);
+                const std::u16string names = firstWordRaw(rest);
+                const StyleProps sp = parseStyleProps(restAfterWord(rest));
+                for (const std::u16string& n : splitComma(names)) out.classDefs[n].merge(sp);
+                continue;
+            }
+            if (w == u"class") {
+                // class A,B name
+                const std::u16string rest = restAfterWord(st);
+                const std::u16string ids = firstWordRaw(rest);
+                const std::u16string name = trim(restAfterWord(rest));
+                for (const std::u16string& id : splitComma(ids)) idClasses[id].push_back(name);
+                continue;
+            }
+            if (w == u"style") {
+                const std::u16string rest = restAfterWord(st);
+                idStyles[firstWordRaw(rest)].merge(parseStyleProps(restAfterWord(rest)));
+                continue;
+            }
+            if (w == u"linkstyle") {
+                const std::u16string rest = restAfterWord(st);
+                const std::u16string which = firstWordRaw(rest);
+                const StyleProps sp = parseStyleProps(restAfterWord(rest));
+                if (startsWithNoCase(which, 0, u"default") && which.size() == 7) {
+                    linkDefault.merge(sp);
+                } else {
+                    for (const std::u16string& n : splitComma(which)) {
+                        int v = 0;
+                        bool ok = !n.empty();
+                        for (char16_t ch : n) {
+                            if (ch < u'0' || ch > u'9') { ok = false; break; }
+                            v = v * 10 + (ch - u'0');
+                        }
+                        if (ok) linkStyles[v].merge(sp);
+                    }
+                }
+                continue;
+            }
+            if (w == u"click" || w == u"acctitle" || w == u"accdescr" ||
                 w == u"accTitle:" || w.compare(0, 8, u"acctitle") == 0 || w.compare(0, 8, u"accdescr") == 0)
-                continue;   // 装飾と subgraph 内の向きは読み飛ばす
+                continue;   // click とアクセシビリティの記述は読み飛ばす
             FlowParser p(out, st, clusterStack.empty() ? -1 : clusterStack.back());
             std::string err;
             if (!p.parseStatement(err)) {
@@ -575,6 +648,31 @@ bool parseFlowchart(const std::u16string& src, Flowchart& out, std::string& erro
     if (!header) {
         error = "empty diagram";
         return false;
+    }
+    // 見た目を解決する（classDef は使う所より後に書いてもよいので最後に）
+    auto resolve = [&](const std::u16string& id, std::vector<std::u16string>& classes, StyleProps& paint, bool node) {
+        auto ic = idClasses.find(id);
+        if (ic != idClasses.end()) classes.insert(classes.end(), ic->second.begin(), ic->second.end());
+        StyleProps p;
+        if (node) {
+            auto d = out.classDefs.find(u"default");
+            if (d != out.classDefs.end()) p.merge(d->second);
+        }
+        for (const std::u16string& c : classes) {
+            auto d = out.classDefs.find(c);
+            if (d != out.classDefs.end()) p.merge(d->second);
+        }
+        auto is = idStyles.find(id);
+        if (is != idStyles.end()) p.merge(is->second);
+        paint = p;
+    };
+    for (FlowNode& n : out.nodes) resolve(n.id, n.classes, n.paint, true);
+    for (FlowCluster& c : out.clusters) resolve(c.id, c.classes, c.paint, false);
+    for (size_t e = 0; e < out.edges.size(); ++e) {
+        StyleProps p = linkDefault;
+        auto it = linkStyles.find(static_cast<int>(e));
+        if (it != linkStyles.end()) p.merge(it->second);
+        out.edges[e].paint = p;
     }
     resolveClusterEdges(out);
     return true;
