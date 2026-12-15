@@ -387,6 +387,10 @@ obj::ObjectResult parseAndRender(const std::u16string& source, Canvas* cv, const
         StateDiagram d;
         run(d, parseState, renderState);
         if (error.empty() && d.nodes.empty()) error = "no states";
+    } else if (kind == "class") {
+        ClassDiagram d;
+        run(d, parseClass, renderClass);
+        if (error.empty() && d.nodes.empty()) error = "no classes";
     } else {
         error = "unsupported diagram type";
     }
