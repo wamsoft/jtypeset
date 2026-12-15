@@ -13,6 +13,11 @@
  *  - 脚注の定義（`[^id]: 本文`、字下げした続きの行を含む）は本文から外し、別に解析して footnotes に入れる。
  *    本文中の `[^id]` はテキストのまま残る（変換器が定義のある id だけ脚注にする）
  * 外した行は空行に置き換えるので、本文の行番号は元のファイルと同じ。
+ *
+ * ソースの位置: 各ノードは元の入力の行範囲（lineBegin / lineEnd。0 始まりの半開区間）を持つ。md4c は位置を返さないので、
+ * テキストの callback が入力のバッファの中を指していることを使い、ノードに届いたテキストの行の範囲を親へ畳み込む。
+ * テキストの無いブロック（罫線など）と、fence の行・見出しの `#` のような記号だけの行は範囲に入らない。
+ * 脚注の定義は別に解析するので範囲を持たない（-1）。
  */
 namespace typeset::md {
 
@@ -60,7 +65,17 @@ struct Node {
     bool header = false;
     bool tight = false;
     unsigned start = 1;
+    int lineBegin = -1;   ///< 元の入力の行（0 始まり）。-1 なら不明
+    int lineEnd = -1;     ///< 範囲の終わり（含まない）
     std::vector<Node> children;
+
+    bool hasLines() const { return lineBegin >= 0; }
+    /// 行範囲を広げる（-1 の側は無視）
+    void extendLines(int begin, int end) {
+        if (begin < 0) return;
+        if (lineBegin < 0 || begin < lineBegin) lineBegin = begin;
+        if (end > lineEnd) lineEnd = end;
+    }
 
     bool isInline() const { return kind >= NodeKind::Text; }
     /// 子孫のテキストをつないだもの（代替テキスト・見出しの判定用）
@@ -81,7 +96,7 @@ unsigned markdownFlags();
 /// Markdown（UTF-8）を解析する
 ParsedDocument parseMarkdown(const std::string& text);
 
-/// md4c で 1 つの文書を木にする（前処理なし）
+/// md4c で 1 つの文書を木にする（前処理なし。行範囲は text の行）
 Node parseBlocks(const std::string& text);
 
 /// HTML の文字参照（&amp; &#123; &#x1F600; など）を UTF-8 にする。知らない名前ならそのまま

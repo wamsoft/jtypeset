@@ -82,6 +82,13 @@ struct Options {
  * 変換器。convert() で Flow を作り、layout() でページにする。fonts / registry は Converter が持つので、
  * ページ（表示リスト）を描き終わるまで Converter を生かしておくこと
  */
+/// Flow のブロックに対応する入力の行範囲（0 始まりの半開区間。ビューワーの位置の対応付け・エディタとの同期に使う）
+struct SourceRange {
+    int begin = -1;
+    int end = -1;
+    bool valid() const { return begin >= 0; }
+};
+
 class Converter {
 public:
     /// overrides は front matter より優先する設定（コマンドライン）。baseDir は画像・フォントの相対パスの基準
@@ -101,6 +108,12 @@ public:
     font::FontSet& fonts();
     obj::ObjectRegistry* registry();
     const std::vector<std::string>& warnings() const;
+    /**
+     * flow().blocks と同じ長さ・同じ並びの、各ブロックの元の行範囲。1 つの Markdown のブロックから複数の Flow の
+     * ブロック（入れ子の箇条書きで分けたもの、表とキャプション等）ができたときは同じ範囲になる。ソースに文字の無い
+     * ブロック（罫線・題・目次・索引など）は前後のブロックの間（前の終わり〜次の始め）にする
+     */
+    const std::vector<SourceRange>& sourceRanges() const;
 
 private:
     struct Impl;

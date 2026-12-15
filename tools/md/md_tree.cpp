@@ -1,5 +1,6 @@
 #include "md_tree.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -137,6 +138,35 @@ struct TreeBuilder {
     Node root;
     std::vector<Node*> stack;
     bool inHead = false;
+    // 行範囲の記録（base が null なら記録しない）
+    const char* base = nullptr;
+    size_t baseSize = 0;
+    std::vector<size_t> lineStarts;          ///< 解析するテキストの各行の先頭のオフセット
+    const std::vector<int>* origin = nullptr; ///< 解析するテキストの行 → 元の入力の行（null なら同じ）
+
+    void track(const std::string& text, const std::vector<int>* lineOrigin) {
+        base = text.data();
+        baseSize = text.size();
+        origin = lineOrigin;
+        lineStarts.assign(1, 0);
+        for (size_t i = 0; i < text.size(); ++i)
+            if (text[i] == '\n') lineStarts.push_back(i + 1);
+    }
+    int lineOf(size_t offset) const {
+        auto it = std::upper_bound(lineStarts.begin(), lineStarts.end(), offset);
+        const size_t l = static_cast<size_t>(it - lineStarts.begin()) - 1;
+        if (origin) return l < origin->size() ? (*origin)[l] : -1;
+        return static_cast<int>(l);
+    }
+    /// テキストが入力のバッファの中なら、その行を今のノードの範囲に入れる
+    void note(const char* s, size_t size) {
+        if (!base || size == 0 || s < base || s + size > base + baseSize) return;
+        const size_t b = static_cast<size_t>(s - base);
+        const int lb = lineOf(b);
+        const int le = lineOf(b + size - 1);
+        if (lb < 0 || le < 0) return;
+        top()->extendLines(std::min(lb, le), std::max(lb, le) + 1);
+    }
 
     TreeBuilder() { stack.push_back(&root); }
     Node* top() { return stack.back(); }
@@ -150,7 +180,10 @@ struct TreeBuilder {
         return n;
     }
     void pop() {
-        if (stack.size() > 1) stack.pop_back();
+        if (stack.size() <= 1) return;
+        const Node* child = stack.back();
+        stack.pop_back();
+        stack.back()->extendLines(child->lineBegin, child->lineEnd);
     }
 
     void appendText(const std::string& s) {
@@ -263,6 +296,7 @@ struct TreeBuilder {
     static int text(MD_TEXTTYPE type, const MD_CHAR* s, MD_SIZE size, void* ud) {
         auto* b = static_cast<TreeBuilder*>(ud);
         const std::string str(s, size);
+        b->note(s, size);
         if (b->collecting()) {
             switch (type) {
             case MD_TEXT_SOFTBR:
@@ -363,9 +397,19 @@ bool mathCloseTail(const std::string& tail, std::string& label) {
  * fence（info が "$$math <label>"）に置き換える。md4c の $$ は行内の span なので、中に `- ` などの行があると
  * 箇条書きとして切られる。fence にすれば中身はそのまま変換器に届く
  */
-std::vector<std::string> mathBlocksToFences(const std::vector<std::string>& lines) {
+std::vector<std::string> mathBlocksToFences(const std::vector<std::string>& lines, std::vector<int>& origin) {
     static const std::string kFence = "~~~~~~~~~~";
     std::vector<std::string> out;
+    origin.clear();
+    // out へ足す行と、その元の行を一緒に記録する
+    struct Out {
+        std::vector<std::string>& lines;
+        std::vector<int>& origin;
+        void push_back(const std::string& l, size_t from) {
+            lines.push_back(l);
+            origin.push_back(static_cast<int>(from));
+        }
+    } o{out, origin};
     char fenceCh = 0;
     size_t fenceLen = 0;
     for (size_t i = 0; i < lines.size(); ++i) {
@@ -376,18 +420,18 @@ std::vector<std::string> mathBlocksToFences(const std::vector<std::string>& line
             if (fenceOf(l, ch, len) && ch == fenceCh && len >= fenceLen &&
                 l.find_first_not_of(std::string(1, ch) + " \t") == std::string::npos)
                 fenceCh = 0;
-            out.push_back(l);
+            o.push_back(l, i);
             continue;
         }
         if (fenceOf(l, ch, len)) {
             fenceCh = ch;
             fenceLen = len;
-            out.push_back(l);
+            o.push_back(l, i);
             continue;
         }
         const size_t s = l.find_first_not_of(' ');
         if (s == std::string::npos || s > 3 || l.compare(s, 2, "$$") != 0) {
-            out.push_back(l);
+            o.push_back(l, i);
             continue;
         }
         const std::string after = l.substr(s + 2);
@@ -396,12 +440,12 @@ std::vector<std::string> mathBlocksToFences(const std::vector<std::string>& line
         const size_t q = after.find("$$");
         if (q != std::string::npos) {
             if (!mathCloseTail(after.substr(q + 2), label)) {
-                out.push_back(l);
+                o.push_back(l, i);
                 continue;
             }
-            out.push_back(kFence + "$$math " + label);
-            out.push_back(after.substr(0, q));
-            out.push_back(kFence);
+            o.push_back(kFence + "$$math " + label, i);
+            o.push_back(after.substr(0, q), i);
+            o.push_back(kFence, i);
             continue;
         }
         // 複数行: 閉じの $$ がある行を探す
@@ -415,15 +459,15 @@ std::vector<std::string> mathBlocksToFences(const std::vector<std::string>& line
             }
         }
         if (closeAt == std::string::npos) {
-            out.push_back(l);
+            o.push_back(l, i);
             continue;
         }
-        out.push_back(kFence + "$$math " + label);
-        if (!isBlank(after)) out.push_back(after);
-        for (size_t k = i + 1; k < j; ++k) out.push_back(lines[k]);
+        o.push_back(kFence + "$$math " + label, i);
+        if (!isBlank(after)) o.push_back(after, i);
+        for (size_t k = i + 1; k < j; ++k) o.push_back(lines[k], k);
         const std::string last = lines[j].substr(0, closeAt);
-        if (!isBlank(last)) out.push_back(last);
-        out.push_back(kFence);
+        if (!isBlank(last)) o.push_back(last, j);
+        o.push_back(kFence, j);
         i = j;
     }
     return out;
@@ -433,8 +477,12 @@ std::vector<std::string> mathBlocksToFences(const std::vector<std::string>& line
 
 unsigned markdownFlags() { return MD_FLAG_TABLES | MD_FLAG_STRIKETHROUGH | MD_FLAG_LATEXMATHSPANS; }
 
-Node parseBlocks(const std::string& text) {
+namespace {
+
+/// md4c で木にする。track なら行範囲を記録する（origin は解析するテキストの行 → 元の入力の行）
+Node parseTree(const std::string& text, bool track, const std::vector<int>* origin) {
     TreeBuilder b;
+    if (track) b.track(text, origin);
     MD_PARSER p{};
     p.abi_version = 0;
     p.flags = markdownFlags();
@@ -447,6 +495,10 @@ Node parseBlocks(const std::string& text) {
     b.root.kind = NodeKind::Document;
     return std::move(b.root);
 }
+
+} // namespace
+
+Node parseBlocks(const std::string& text) { return parseTree(text, true, nullptr); }
 
 ParsedDocument parseMarkdown(const std::string& input) {
     ParsedDocument doc;
@@ -530,20 +582,21 @@ ParsedDocument parseMarkdown(const std::string& input) {
             ++j;
         }
         if (!doc.footnotes.count(id)) {
-            doc.footnotes[id] = parseBlocks(body);
+            doc.footnotes[id] = parseTree(body, false, nullptr);   // 別のテキストなので行範囲は持たない
             doc.footnoteOrder.push_back(id);
         }
         i = j - 1;
     }
 
-    lines = mathBlocksToFences(lines);
+    std::vector<int> origin;
+    lines = mathBlocksToFences(lines, origin);
 
     std::string body;
     for (size_t i = 0; i < lines.size(); ++i) {
         body += lines[i];
         if (i + 1 < lines.size()) body += '\n';
     }
-    doc.root = parseBlocks(body);
+    doc.root = parseTree(body, true, &origin);
     return doc;
 }
 
