@@ -80,6 +80,8 @@ struct FlowNode {
     bool shaped = false;    ///< 形・ラベルを書いて定義した（id だけの参照でない）
     int cluster = -1;       ///< 直接属する subgraph（FlowCluster の番号。-1 = 最上位）
     std::vector<std::u16string> classes;    ///< `:::name` と `class id name`（書いた順）
+    /// 大きさを外から決める（w > 0 のとき。形と文字からは測らない）。state / class / er 図と、向きの違う subgraph の代理に使う
+    Size fixedSize;
     StyleProps paint;       ///< 解決した見た目（classDef default → classes → style の順に重ねる）
 };
 

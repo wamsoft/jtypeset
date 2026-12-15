@@ -568,3 +568,57 @@ TEST_CASE("mermaid: classDef / class / style / linkStyle") {
     CHECK(redFill);
     CHECK(blueLine);
 }
+
+TEST_CASE("mermaid: subgraph の direction") {
+    // 枠をまたぐ線が無い（subgraph 自身への線だけ）→ 中は LR で組む
+    Flowchart c;
+    std::string err;
+    REQUIRE(parseFlowchart(u"flowchart TB\n"
+                           u"  top[上] --> S\n"
+                           u"  subgraph S [横並び]\n"
+                           u"    direction LR\n"
+                           u"    a[一] --> b[二] --> c[三]\n"
+                           u"    subgraph T [縦]\n"
+                           u"      direction TB\n"
+                           u"      x[甲] --> y[乙]\n"
+                           u"    end\n"
+                           u"    c --> T\n"
+                           u"  end\n"
+                           u"  S --> bottom[下]\n",
+                           c, err));
+    REQUIRE(c.clusters.size() == 2);
+    REQUIRE(c.clusters[0].dir.has_value());
+    CHECK(*c.clusters[0].dir == FlowDir::LR);
+    const FlowLayout lay = layoutFlowchart(c, fixedMeasure, FlowLayoutOptions{10.0f});
+    checkFlowLayout(c, lay);
+    checkClusters(c, lay);
+    auto box = [&](const char16_t* id) {
+        for (size_t i = 0; i < c.nodes.size(); ++i)
+            if (c.nodes[i].id == id) return lay.nodes[i].box;
+        FAIL("no node");
+        return Rect{};
+    };
+    // 一 → 二 → 三 は横に並ぶ（中心の y がそろい、x が増える）
+    CHECK(center(box(u"a")).y == doctest::Approx(center(box(u"b")).y).epsilon(0.01));
+    CHECK(center(box(u"a")).x < center(box(u"b")).x);
+    CHECK(center(box(u"b")).x < center(box(u"c")).x);
+    // 入れ子の TB は縦
+    CHECK(center(box(u"x")).y < center(box(u"y")).y);
+    // 外は TB のまま
+    CHECK(box(u"top").bottom() <= lay.clusters[0].box.y + 0.01f);
+    CHECK(lay.clusters[0].box.bottom() <= box(u"bottom").y + 0.01f);
+
+    // 枠をまたぐ線がある → direction は無視して外の向き（TB）で組む
+    Flowchart d;
+    REQUIRE(parseFlowchart(u"flowchart TB\n"
+                           u"  subgraph S\n"
+                           u"    direction LR\n"
+                           u"    a --> b\n"
+                           u"  end\n"
+                           u"  out --> a\n",
+                           d, err));
+    const FlowLayout ld = layoutFlowchart(d, fixedMeasure, FlowLayoutOptions{10.0f});
+    checkFlowLayout(d, ld);
+    checkClusters(d, ld);
+    CHECK(ld.nodes[0].box.bottom() < ld.nodes[1].box.y);   // a の下に b
+}
