@@ -866,7 +866,8 @@ void Flower::placeHeading(const block::HeadingBlock& h, const PageStart* resume)
             // 見出しのグリフの前に入れる（keepWithNext の巻き取りで一緒に消えるように）
             const size_t at = std::min(blockItemStart_, page().dl.items.size());
             page().dl.items.insert(page().dl.items.begin() + static_cast<ptrdiff_t>(at), bm);
-            if (pending_ && pending_->itemStart >= at) pending_->itemStart += 1;
+            // 保留がこの見出しから始まる（itemStart == at）ならしおりも巻き戻しの範囲に入れる（ずらすと残って白紙が続く）
+            if (pending_ && pending_->itemStart > at) pending_->itemStart += 1;
         }
         if (!trial_) {
             collected_.headings.push_back(RefInfo::Heading{para.text(), h.level, page().number});
