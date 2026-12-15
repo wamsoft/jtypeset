@@ -108,12 +108,21 @@ struct BlockResult {
     std::shared_ptr<const ContinuousResume> resume;
 };
 
+/// 連続モードの見出し（目次用。文書の順）。行き先は Anchor の "heading:N"（N はこの並びの添字）
+struct ContinuousHeading {
+    std::u16string title;       ///< 番号込み（目次の項目と同じ）
+    int level = 1;
+    size_t blockIndex = 0;      ///< Flow のブロック
+};
+
 /// 連続モードの結果。ブロックは top の昇順に並び、隙間なく続く（次の top = top + height）
 struct ContinuousDocument {
     Size pageSize;              ///< {文書の幅, 文書の高さ（float に丸めたもの）}
     double height = 0.0;        ///< 文書の高さ（上下の余白を含む）
     WritingMode writingMode = WritingMode::HorizontalTb;
     std::vector<BlockResult> blocks;
+    /// 文書の全部の見出し（範囲だけ組んだときも全部。組む前の採番の走査で決める）
+    std::vector<ContinuousHeading> headings;
 };
 
 class FlowLayouter {

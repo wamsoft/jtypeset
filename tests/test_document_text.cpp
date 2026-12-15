@@ -190,6 +190,15 @@ TEST_CASE("文書のテキスト: リンクの矩形がリンクの文字のグ�
     const auto heading1 = view::anchorPosition(doc, "heading:1");
     REQUIRE(heading1);
     CHECK(*heading1 == doctest::Approx(*sec2));
+    // 見出しの一覧（目次用）: 文書の順、"heading:N" の N が添字、ブロックは見出しのブロック
+    REQUIRE(doc.headings.size() >= 2);
+    CHECK(doc.headings[1].blockIndex == doc.blocks[h2].blockIndex);
+    CHECK(doc.headings[1].title.find(u"第二節") != std::u16string::npos);
+    for (size_t i = 0; i < doc.headings.size(); ++i) {
+        const auto y = view::anchorPosition(doc, "heading:" + std::to_string(i));
+        REQUIRE(y);
+        CHECK(doc.blocks[view::blockAt(doc, *y)].blockIndex == doc.headings[i].blockIndex);
+    }
 
     // 脚注: 記号 → 文末注（注のブロック）、注の番号 → 本文の記号のある行
     const auto fn = view::anchorPosition(doc, "fn:1");

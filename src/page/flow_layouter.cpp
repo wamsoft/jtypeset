@@ -168,6 +168,7 @@ struct RefInfo {
         std::u16string title;   ///< 番号込み
         int level = 1;
         int page = 0;
+        size_t blockIndex = 0;  ///< Flow のブロック（連続モードの採番の走査だけが入れる）
     };
     std::vector<Heading> headings;
     std::map<std::u16string, IndexEntry> index;
@@ -2542,7 +2543,8 @@ RefInfo prescanNumbers(const block::Flow& flow, const FlowLayoutOptions& opts) {
         fields[u"ref:" + toU16(label)] = number;
         fields[u"page:" + toU16(label)] = u"";
     };
-    for (const block::Block& blk : flow.blocks) {
+    for (size_t bi = 0; bi < flow.blocks.size(); ++bi) {
+        const block::Block& blk = flow.blocks[bi];
         if (const auto* h = std::get_if<block::HeadingBlock>(&blk)) {
             const inl::Paragraph para = hasPlaceholder(h->para) ? substitute(h->para, fields) : h->para;
             std::u16string title = para.text();
@@ -2558,7 +2560,7 @@ RefInfo prescanNumbers(const block::Flow& flow, const FlowLayoutOptions& opts) {
                 }
                 title = number + (level == 1 ? u"." : u"") + opts.headingNumberSeparator + title;
             }
-            info.headings.push_back(RefInfo::Heading{title, h->level, 0});
+            info.headings.push_back(RefInfo::Heading{title, h->level, 0, bi});
             record(h->block.label, number.empty() ? title : number);
         } else if (const auto* img = std::get_if<block::ImageBlock>(&blk)) {
             std::u16string number;
@@ -2631,7 +2633,10 @@ ContinuousDocument FlowLayouter::layoutContinuous(const block::Flow& flow, const
     const RefInfo info = prescanNumbers(flow, o);
     Flower flower(fonts_, flow, seq, o, &info);
     flower.setShapeCache(shapeCache_);
-    return flower.runContinuous(copts);
+    ContinuousDocument doc = flower.runContinuous(copts);
+    doc.headings.reserve(info.headings.size());
+    for (const RefInfo::Heading& h : info.headings) doc.headings.push_back(ContinuousHeading{h.title, h.level, h.blockIndex});
+    return doc;
 }
 
 } // namespace typeset::page
