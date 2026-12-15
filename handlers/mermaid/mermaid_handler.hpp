@@ -45,6 +45,9 @@ obj::ObjectHandler makeMermaidHandler(font::FontSet& fonts, MermaidOptions optio
 obj::ObjectResult renderMermaid(font::FontSet& fonts, const std::u16string& source, float fontSize,
                                 const MermaidOptions& options = {});
 
+/// 解析だけして、組める図なら空文字列、組めなければ理由を返す（Markdown 変換がコードのまま出すかを決める）
+std::string checkMermaid(const std::u16string& source);
+
 } // namespace typeset::handlers
 
 #endif // TYPESET_HANDLERS_MERMAID_HPP

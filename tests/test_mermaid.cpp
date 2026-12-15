@@ -13,6 +13,7 @@
 #include <variant>
 
 #include "mermaid_handler.hpp"
+#include "mermaid_diagrams.hpp"
 #include "mermaid_model.hpp"
 #include "typeset/backend/raster.hpp"
 #include "typeset/font/font_set.hpp"
@@ -140,7 +141,8 @@ TEST_CASE("mermaid: diagramKind") {
     CHECK(diagramKind(u"%% c\n\ngraph TD\nA-->B") == "flowchart");
     CHECK(diagramKind(u"flowchart LR\n") == "flowchart");
     CHECK(diagramKind(u"sequenceDiagram\nA->>B: hi") == "sequence");
-    CHECK(diagramKind(u"classDiagram\n") == "");
+    CHECK(diagramKind(u"classDiagram\n") == "class");
+    CHECK(diagramKind(u"journey\n") == "");
 }
 
 TEST_CASE("mermaid: flowchart の解析") {
@@ -381,7 +383,7 @@ TEST_CASE("mermaid: ハンドラで描く（フォントがあれば）") {
         CHECK(paths > 3);
         CHECK_FALSE(r.fonts.empty());
     }
-    const obj::ObjectResult bad = handlers::renderMermaid(fonts, u"pie\n\"a\": 1", 10.0f, mo);
+    const obj::ObjectResult bad = handlers::renderMermaid(fonts, u"journey\ntitle x\n", 10.0f, mo);
     CHECK_FALSE(bad.ok());
     CHECK(bad.error.find("unsupported") != std::string::npos);
 
@@ -621,4 +623,44 @@ TEST_CASE("mermaid: subgraph の direction") {
     checkFlowLayout(d, ld);
     checkClusters(d, ld);
     CHECK(ld.nodes[0].box.bottom() < ld.nodes[1].box.y);   // a の下に b
+}
+
+TEST_CASE("mermaid: pie") {
+    PieChart p;
+    std::string err;
+    REQUIRE(parsePie(u"pie showData\n  title ペット\n  \"犬\" : 386\n  \"猫\" : 85.5\n  \"鳥\" : 15\n", p, err));
+    CHECK(p.showData);
+    CHECK(p.title == u"ペット");
+    REQUIRE(p.slices.size() == 3);
+    CHECK(p.slices[1].label == u"猫");
+    CHECK(p.slices[1].value == doctest::Approx(85.5));
+    CHECK(diagramKind(u"pie title x\n\"a\": 1") == "pie");
+    PieChart q;
+    REQUIRE(parsePie(u"pie title 題\n\"a\": 1\n", q, err));
+    CHECK(q.title == u"題");
+    CHECK_FALSE(parsePie(u"pie\n\"a\" : x\n", q, err));
+    CHECK_FALSE(parsePie(u"pie\na : 1\n", q, err));
+
+    const PieLayout L = layoutPie(p, fixedMeasure, 10.0f);
+    REQUIRE(L.slices.size() == 3);
+    // 値の大きい順に 12 時から時計回りで一周
+    CHECK(L.slices[0].a0 == doctest::Approx(0.0f));
+    CHECK(L.slices.back().a1 == doctest::Approx(6.2831853f).epsilon(1e-4));
+    CHECK(L.slices[0].color == 0);
+    CHECK(L.slices[1].color == 1);
+    float sum = 0.0f;
+    for (const auto& s : L.slices) sum += s.a1 - s.a0;
+    CHECK(sum == doctest::Approx(6.2831853f).epsilon(1e-4));
+    CHECK(L.slices[0].percent == u"79%");
+    CHECK(L.legend[0] == u"犬 [386]");
+    // 全部が図の中、凡例は円と重ならない
+    const Rect all{0, 0, L.size.w, L.size.h};
+    const Rect circle{L.center.x - L.radius, L.center.y - L.radius, 2 * L.radius, 2 * L.radius};
+    CHECK(contains(all, circle));
+    CHECK(contains(all, L.titleBox));
+    for (size_t k = 0; k < L.swatches.size(); ++k) {
+        CHECK(contains(all, L.legendText[k]));
+        CHECK_FALSE(overlaps(circle, L.swatches[k]));
+        CHECK_FALSE(overlaps(L.titleBox, L.legendText[k]));
+    }
 }

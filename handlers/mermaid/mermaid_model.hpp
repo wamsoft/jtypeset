@@ -270,7 +270,8 @@ struct SequenceLayout {
 SequenceLayout layoutSequence(const SequenceDiagram& diagram, const MeasureFn& measure,
                               const SeqLayoutOptions& options = {});
 
-/// 先頭のキーワードで図の種類を判定する（"flowchart" / "sequence" / それ以外は空）
+/// 先頭のキーワードで図の種類を判定する（"flowchart" / "sequence" / "pie" / "state" / "class" / "er" / "gantt"。
+/// それ以外は空）
 std::string diagramKind(const std::u16string& src);
 
 } // namespace typeset::handlers::mermaid
