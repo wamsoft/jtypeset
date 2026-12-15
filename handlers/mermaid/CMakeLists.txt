@@ -12,7 +12,8 @@ add_library(typeset_mermaid STATIC
     mermaid_pie.cpp
     mermaid_state.cpp
     mermaid_class.cpp
-    mermaid_er.cpp)
+    mermaid_er.cpp
+    mermaid_gantt.cpp)
 target_include_directories(typeset_mermaid PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(typeset_mermaid PUBLIC typeset)
 if(MSVC)
