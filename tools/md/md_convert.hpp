@@ -101,6 +101,8 @@ public:
     const block::Flow& convert(const std::string& markdown);
     /// ページ列に組む
     std::vector<page::Page> layout();
+    /// 判型を差し替えて組む（ビューワーの縦長 1 ページなど。設定の判型は pageSequence() で取って書き換える）
+    std::vector<page::Page> layout(const page::PageSequence& seq);
     page::PageSequence pageSequence() const;
 
     const block::Flow& flow() const;
