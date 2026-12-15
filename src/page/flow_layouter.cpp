@@ -371,6 +371,8 @@ private:
     void newPage();
     void finishPage();
     bool nextRegion();          ///< 次の段へ。無ければ新しいページ（試行中はあふれ）
+    bool carryPendingToNextRegion();   ///< 次の段へ。keepWithNext の保留（見出し）があれば一緒に移す
+    void advanceForBlock(Pt need, Pt spaceBefore);   ///< 図・式・表の先頭が入らなければ見出しごと次の段へ
     void ensureRegion();
 
     void placeBlock(const block::Block& blk, const PageStart* resume = nullptr);
@@ -463,6 +465,87 @@ void Flower::finishPage() {
     if (opts_.drawGuides) drawGuides();
     if (master().header) layoutRunning(*master().header, true);
     if (master().footer) layoutRunning(*master().footer, false);
+}
+
+/**
+ * 次の段へ進む。この段に keepWithNext の保留（見出しと、その後ろに通した罫線・スペーサー）があれば、
+ * それを巻き戻して次の段の先頭に置き直す。いま置こうとしているブロックはその後ろに続ける。
+ *
+ * 戻り値が true なら、見出しだけのページだったので同じページの先頭に置き直した（これ以上送っても
+ * 同じことになるので、続くブロックはここに置くしかない）。このとき保留は解く。
+ * false なら保留は置き直した先のものを残す（続くブロックがまだ入らなければ、また一緒に送れる）。
+ */
+bool Flower::carryPendingToNextRegion() {
+    if (!(pending_ && pending_->blk && pending_->regionIndex == regionIndex_)) {
+        nextRegion();
+        return false;
+    }
+    const Pending pend = *pending_;
+    pending_.reset();
+    // いま置こうとしているブロックが既に進めた番号（図・表・式・脚注）。置き直す見出しの後で戻す
+    const int myFigure = figureCount_, myTable = tableCount_, myEquation = equationCount_,
+              myFootnote = footnoteCount_;
+    page().dl.items.resize(pend.itemStart);
+    region().used = pend.usedBefore;
+    region().reserved = pend.reservedBefore;
+    region().footnotes.resize(std::min(pend.footnotesBefore, region().footnotes.size()));
+    restoreNumbering(pend.numbering);
+    const size_t myBlock = curBlockIndex_;
+    const int myPara = curParaIndex_;
+    const size_t myChar = curCharStart_;
+    const bool myLabel = curLabelPlaced_;
+    curBlockIndex_ = pend.blockIndex;
+    curParaIndex_ = 0;
+    curCharStart_ = 0;
+    curLabelPlaced_ = false;
+    bool forceHere = false;
+    if (pageEmpty() && regionIndex_ == 0 && trial_ && regionIndex_ < pageBaseRegions_.size() &&
+        region().blockExtent() + kEps < pageBaseRegions_[regionIndex_].blockExtent()) {
+        // 段揃えの試行で段を縮めたせいで見出しと続きが入らない: 段の長さを増やして組み直させる
+        trialOverflow_ = true;
+        curBlockIndex_ = myBlock;
+        curParaIndex_ = myPara;
+        curCharStart_ = myChar;
+        curLabelPlaced_ = myLabel;
+        return false;
+    }
+    if (pageEmpty() && regionIndex_ == 0) {
+        // 見出しだけのページだった: 次へ送っても同じことになるので、ここに置き直す
+        pageStart_ = PageStart{pend.blockIndex, 0, 0, false};
+        pageNumbering_ = snapshotNumbering();
+        forceHere = true;
+    } else {
+        nextRegion();
+    }
+    // 保留ブロックと、その後ろに続いた罫線・スペーサー・見出し（keepWithNext を通したもの）を置き直す
+    for (size_t b = pend.blockIndex; b < myBlock && !aborted(); ++b) {
+        curBlockIndex_ = b;
+        placeBlock(b == pend.blockIndex ? *pend.blk : flow_.blocks[b]);
+    }
+    if (forceHere) pending_.reset();
+    figureCount_ = myFigure;
+    tableCount_ = myTable;
+    equationCount_ = myEquation;
+    if (!opts_.footnotePerPage) footnoteCount_ = myFootnote;
+    curBlockIndex_ = myBlock;
+    curParaIndex_ = myPara;
+    curCharStart_ = myChar;
+    curLabelPlaced_ = myLabel;
+    return forceHere;
+}
+
+/**
+ * ブロック（図・式・表）の先頭の need が今の段に入らなければ次の段へ。見出しの保留は一緒に移す。
+ * 見出しを置き直した後ろでは spaceBefore を入れ直す（巻き戻しで消えるので）
+ */
+void Flower::advanceForBlock(Pt need, Pt spaceBefore) {
+    for (int guard = 0; guard < 1000; ++guard) {
+        if (region().remaining() + kEps >= need || region().fresh()) return;
+        const bool carry = pending_ && pending_->blk && pending_->regionIndex == regionIndex_;
+        carryPendingToNextRegion();
+        if (aborted()) return;
+        if (carry) applySpaceBefore(spaceBefore);
+    }
 }
 
 bool Flower::nextRegion() {
@@ -1189,10 +1272,8 @@ void Flower::placeImage(const block::ImageBlock& img) {
     if (caption) captionExtent = img.captionGap + measureParagraph(*caption, inlineExtent());
     const Pt total = blockExtent() + captionExtent;
 
-    if (region().remaining() + kEps < total && !region().fresh()) {
-        nextRegion();
-        if (aborted()) return;
-    }
+    advanceForBlock(total, img.block.spaceBefore);
+    if (aborted()) return;
     Region& reg = region();
     const Pt L = reg.lineLength();
 
@@ -1312,10 +1393,8 @@ void Flower::placeObject(const block::ObjectBlock& ob) {
     if (caption) captionExtent = ob.captionGap + measureParagraph(*caption, region().lineLength());
     const Pt total = blockExtent + captionExtent;
 
-    if (region().remaining() + kEps < total && !region().fresh()) {
-        nextRegion();
-        if (aborted()) return;
-    }
+    advanceForBlock(total, ob.block.spaceBefore);
+    if (aborted()) return;
     Region& reg = region();
     const Pt L = reg.lineLength();
     Pt in0 = 0.0f;
@@ -1769,8 +1848,8 @@ void Flower::placeTable(const block::TableBlock& table) {
         const size_t g1 = std::max(groupEnd[firstBody], firstBody);
         for (size_t r = 0; r <= g1; ++r) need += rowH[r];
         need += b.outer;
-        if (region().remaining() + kEps < need && !region().fresh() && need <= region().blockExtent()) {
-            nextRegion();
+        if (need <= region().blockExtent()) {
+            advanceForBlock(need, table.block.spaceBefore);
             if (aborted()) return;
         }
         if (caption) {
@@ -2001,36 +2080,8 @@ void Flower::flowParagraph(const inl::Paragraph& paraIn, const block::BlockStyle
             footnotePage = page().number;
         }
         auto moveToNextRegion = [&]() {
-            if (charStart == 0 && pending_ && pending_->blk && pending_->regionIndex == regionIndex_) {
-                const Pending pend = *pending_;
-                pending_.reset();
-                page().dl.items.resize(pend.itemStart);
-                region().used = pend.usedBefore;
-                region().reserved = pend.reservedBefore;
-                region().footnotes.resize(std::min(pend.footnotesBefore, region().footnotes.size()));
-                restoreNumbering(pend.numbering);
-                const size_t myBlock = curBlockIndex_;
-                const int myPara = curParaIndex_;
-                curBlockIndex_ = pend.blockIndex;
-                curParaIndex_ = 0;
-                curCharStart_ = 0;
-                curLabelPlaced_ = false;
-                if (pageEmpty() && regionIndex_ == 0) {
-                    // 見出しだけのページだった: 次へ送っても同じことになるので、ここに置き直す
-                    pageStart_ = PageStart{pend.blockIndex, 0, 0, false};
-                    pageNumbering_ = snapshotNumbering();
-                    forceHere = true;
-                } else {
-                    nextRegion();
-                }
-                // 保留ブロックと、その後ろに続いた罫線・スペーサー（keepWithNext を通したもの）を置き直す
-                for (size_t b = pend.blockIndex; b < myBlock && !aborted(); ++b) {
-                    placeBlock(b == pend.blockIndex ? *pend.blk : flow_.blocks[b]);
-                }
-                pending_.reset();
-                curBlockIndex_ = myBlock;
-                curParaIndex_ = myPara;
-                curCharStart_ = 0;
+            if (charStart == 0) {
+                forceHere = carryPendingToNextRegion();
                 curLabelPlaced_ = labelPlaced;
                 return;
             }
@@ -2163,7 +2214,10 @@ void Flower::flowParagraph(const inl::Paragraph& paraIn, const block::BlockStyle
         }
         pageHasContent_ = true;
 
-        if (firstOfBlock && style.keepWithNext && charStart0 == 0) {
+        if (firstOfBlock && style.keepWithNext && charStart0 == 0 && pending_ && pending_->blk &&
+            pending_->regionIndex == regionIndex_) {
+            // 見出しが続く（見出し → 見出し）: 前の見出しの保留を残す。巻き戻しは前の見出しから
+        } else if (firstOfBlock && style.keepWithNext && charStart0 == 0) {
             Pending pend;
             pend.regionIndex = regionIndex_;
             pend.itemStart = std::min(itemStart, blockItemStart_);
