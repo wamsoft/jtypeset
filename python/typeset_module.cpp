@@ -28,6 +28,10 @@
 #ifdef TYPESET_HAS_MICROTEX
 #include "microtex_handler.hpp"
 #endif
+#ifdef TYPESET_HAS_MERMAID
+#include "mermaid_handler.hpp"
+#include "mermaid_model.hpp"
+#endif
 #include "typeset/text/utf.hpp"
 #include "typeset/page/flow_layouter.hpp"
 #include "typeset/page/page.hpp"
@@ -846,6 +850,22 @@ Markdown → PDF は jtypeset.md（jtypeset-md コマンド）。)doc";
              "MicroTeX（LaTeX 数式）をハンドラとして登録する。res_dir は数式フォントの場所（省略時はパッケージ同梱の "
              "microtex_res。jtypeset.microtex_res_dir()）。\\text{} などは text_family / sans_family の FontSet キーで組む")
 #endif
+#ifdef TYPESET_HAS_MERMAID
+        .def("add_mermaid",
+             [](obj::ObjectRegistry& reg, const std::string& name, font::FontSet& fonts,
+                std::vector<std::string> family, float fontScale, std::string theme) {
+                 handlers::MermaidOptions mo;
+                 if (!family.empty()) mo.family = std::move(family);
+                 mo.fontScale = fontScale;
+                 mo.theme = std::move(theme);
+                 reg.add(name, handlers::makeMermaidHandler(fonts, mo));
+             },
+             py::arg("name"), py::arg("fonts"), py::arg("family") = std::vector<std::string>{"sans"},
+             py::arg("font_scale") = 0.9f, py::arg("theme") = std::string("default"),
+             py::keep_alive<1, 3>(),
+             "mermaid（flowchart / sequenceDiagram）をハンドラとして登録する。文字は family の FontSet キーで組み、"
+             "大きさは周囲の本文 × font_scale（params の font_size で上書き）。theme は default / neutral")
+#endif
         .def("has", &obj::ObjectRegistry::has, py::arg("name"))
         .def("clear_cache", &obj::ObjectRegistry::clearCache)
         .def_property_readonly("cache_size", &obj::ObjectRegistry::cacheSize)
@@ -889,6 +909,31 @@ Markdown → PDF は jtypeset.md（jtypeset-md コマンド）。)doc";
     m.attr("HAS_MICROTEX") = true;
 #else
     m.attr("HAS_MICROTEX") = false;
+#endif
+#ifdef TYPESET_HAS_MERMAID
+    m.attr("HAS_MERMAID") = true;
+    m.def("mermaid_check",
+          [](const std::u16string& src) -> std::string {
+              namespace mm = handlers::mermaid;
+              const std::string kind = mm::diagramKind(src);
+              std::string err;
+              if (kind == "flowchart") {
+                  mm::Flowchart c;
+                  if (!mm::parseFlowchart(src, c, err)) return err;
+                  if (c.nodes.empty()) return "no nodes";
+                  return std::string();
+              }
+              if (kind == "sequence") {
+                  mm::SequenceDiagram d;
+                  if (!mm::parseSequence(src, d, err)) return err;
+                  return std::string();
+              }
+              return "unsupported diagram type";
+          },
+          py::arg("source"),
+          "mermaid のソースを解析だけする。組めるなら空文字列、組めなければ理由（未対応の図の種類・構文エラー）");
+#else
+    m.attr("HAS_MERMAID") = false;
 #endif
 
     m.def("save_pdf",

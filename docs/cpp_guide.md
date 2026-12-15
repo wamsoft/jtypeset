@@ -184,6 +184,6 @@ const inl::TagParseResult r = inl::parseTaggedText(u"<ruby text=\"わがはい\"
 `samples/` に用途別の例がある: `sample_dl`（表示リスト直書き）、`sample_inline`（縦横同一文）、`sample_script`（台本）、
 `sample_novel`（小説 2 段）、`sample_tech`（技術文書）、`sample_report`（レポート: 目次・採番・図表番号・脚注・索引）、
 `sample_objects`（外部オブジェクト）、`sample_text_style`（装飾とフォント）、`sample_game`（タグ記法と取り出し口）、
-`sample_intl`（多言語・ハイフネーション）、`handlers/microtex/sample_microtex`（LaTeX 数式）。
+`sample_intl`（多言語・ハイフネーション）、`handlers/microtex/sample_microtex`（LaTeX 数式）、`handlers/mermaid/sample_mermaid`（mermaid の図）。
 すべてリポジトリルートで実行し、`data/` のフォントを読む（`make samples` でまとめて走る）。
 一覧と画像は [サンプル](samples.md)。

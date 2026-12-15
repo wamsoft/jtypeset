@@ -65,6 +65,9 @@ python/    jtypeset/          パッケージ（PyPI 名 jtypeset）。`_jtypese
                               コピーを返すので Python 側でリストを作って代入する
 handlers/  microtex/          MicroTeX（LaTeX 数式）のサンプルハンドラ。任意ターゲット（TYPESET_HANDLER_MICROTEX、vcpkg feature microtex）。
                               tex::Font / TextLayout / Graphics2D を実装して数式を GlyphRun + Path で返す。本体は依存しない
+           mermaid/           mermaid（flowchart / sequenceDiagram のサブセット）をブラウザなしで組むハンドラ（TYPESET_HANDLER_MERMAID、依存なし）。
+                              mermaid_parse（解析）→ mermaid_layout（層状配置 = Sugiyama。フォントを持たず MeasureFn で測る）→
+                              mermaid_handler（シェイパで測って Path / RectItem / GlyphRun に描く）。Markdown の ```mermaid は convert.py が ObjectBlock にする
 ```
 
 ## 設計上の約束（変えるときは 設計.md も直す）

@@ -84,7 +84,7 @@ site:
 
 # C++ のサンプルをまとめて実行する（リポジトリルートで動かす前提。出力はルートに出る）
 samples:
-	@for s in sample_dl sample_inline sample_script sample_novel sample_tech sample_report sample_objects 	          sample_text_style sample_game sample_intl; do 	    exe=$$(find build/$(PRESET) -name "$$s" -o -name "$$s.exe" | head -1); 	    if [ -n "$$exe" ]; then echo "--- $$s"; "$$exe" || exit 1; else echo "--- $$s (not built)"; fi; 	done
+	@for s in sample_dl sample_inline sample_script sample_novel sample_tech sample_report sample_objects 	          sample_text_style sample_game sample_intl sample_mermaid; do 	    exe=$$(find build/$(PRESET) -name "$$s" -o -name "$$s.exe" | head -1); 	    if [ -n "$$exe" ]; then echo "--- $$s"; "$$exe" || exit 1; else echo "--- $$s (not built)"; fi; 	done
 
 # ドキュメント用のサンプル画像（C++ サンプルの PNG を縮小して docs/samples へ）
 samples-docs: samples

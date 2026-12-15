@@ -114,6 +114,7 @@ class Options:
     footer: Optional[str] = "{page} / {pages}"
     links: str = "footnote"           # footnote / inline / none
     math: Dict[str, Any] = field(default_factory=dict)   # handler: auto（既定。MicroTeX があれば使う）/ microtex / mathtext / command / none
+    mermaid: Dict[str, Any] = field(default_factory=dict)   # handler: auto（既定。組み込みがあれば使う）/ none、theme、font、font_scale
     figure_format: str = "図 {n}"
     table_format: str = "表 {n}"
     equation_format: str = "({n})"
@@ -212,6 +213,7 @@ class Converter:
         self.base_dir = base_dir
         self.fonts = ts.FontSet()
         self.registry: Optional[ts.ObjectRegistry] = None
+        self.mermaid = False                 # ```mermaid を図として組むか（_setup_mermaid）
         self.warnings: List[str] = []
         self.footnote_defs: Dict[int, List[Token]] = {}
         self.flow = ts.Flow()
@@ -377,6 +379,25 @@ class Converter:
         else:
             self.warnings.append(f"unknown math handler: {handler}")
 
+    def _setup_mermaid(self) -> None:
+        """```mermaid の fence を図にするハンドラを登録する（組み込みの無いビルドではコードのまま）"""
+        m = self.opts.mermaid or {}
+        handler = str(m.get("handler", "auto")).lower()
+        if handler in ("none", "", "off", "false"):
+            return
+        if not getattr(ts, "HAS_MERMAID", False):
+            if handler != "auto":
+                self.warnings.append("this build of jtypeset has no mermaid handler")
+            return
+        family = m.get("font") or self.opts.font_heading or ["sans"]
+        if isinstance(family, str):
+            family = [family]
+        if self.registry is None:
+            self.registry = ts.ObjectRegistry()
+        self.registry.add_mermaid("mermaid", self.fonts, list(family), float(m.get("font_scale", 0.9)),
+                                  str(m.get("theme", "default")))
+        self.mermaid = True
+
     # ---- 文書 ----
 
     def convert(self, text: str) -> ts.Flow:
@@ -397,6 +418,7 @@ class Converter:
         self._setup_fonts()
         self._setup_styles()
         self._setup_math()
+        self._setup_mermaid()
         self._collect_footnotes(tokens)
 
         self._title_block()
@@ -479,7 +501,11 @@ class Converter:
             elif typ in ("bullet_list_open", "ordered_list_open"):
                 i = self._list(tokens, i, 0)
             elif typ in ("fence", "code_block"):
-                self._code(t.content, (t.info or "").strip().split(" ")[0] if typ == "fence" else "")
+                lang = (t.info or "").strip().split(" ")[0] if typ == "fence" else ""
+                if lang == "mermaid" and self._mermaid_block(t.content):
+                    i += 1
+                    continue
+                self._code(t.content, lang)
                 i += 1
             elif typ == "table_open":
                 i = self._table(tokens, i)
@@ -800,6 +826,21 @@ class Converter:
                 self.flow.add_section(int(m.group(1)))
         elif "toc" in c and c.startswith("<!--"):
             self._add_toc()
+
+    def _mermaid_block(self, content: str) -> bool:
+        """mermaid の図を ObjectBlock にする。ハンドラが無い・未対応の図・構文エラーなら False（呼び出し側がコードで出す）"""
+        if not self.mermaid:
+            return False
+        err = ts.mermaid_check(content)
+        if err:
+            self.warnings.append(f"mermaid: {err} (shown as code)")
+            return False
+        ob = ts.ObjectBlock("mermaid", content, self.body, {})
+        ob.block.space_before = self.opts.size * 0.6
+        ob.block.space_after = self.opts.size * 0.8
+        ob.block.keep_together = True
+        self.flow.add_object(ob)
+        return True
 
     def _math_block(self, content: str, label: str) -> None:
         ob = ts.ObjectBlock("tex", content.strip(), self.body, {}, numbered=bool(label))

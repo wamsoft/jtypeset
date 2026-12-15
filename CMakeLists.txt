@@ -21,6 +21,7 @@ option(TYPESET_BUILD_SAMPLES "Build sample executables" ${PROJECT_IS_TOP_LEVEL})
 option(TYPESET_BUILD_TESTS "Build unit tests (doctest)" ${PROJECT_IS_TOP_LEVEL})
 option(TYPESET_BUILD_PYTHON "Build pybind11 Python bindings" OFF)
 option(TYPESET_HANDLER_MICROTEX "Build the MicroTeX (LaTeX math) object handler (default ON; tinyxml2 from vcpkg, MicroTeX via FetchContent)" ON)
+option(TYPESET_HANDLER_MERMAID "Build the mermaid (flowchart / sequence diagram) object handler (default ON; no extra dependency)" ON)
 
 if(TYPESET_BUILD_PYTHON)
     # 拡張モジュールに静的ライブラリをリンクするので全部 PIC にする
@@ -140,6 +141,16 @@ if(TYPESET_BUILD_SAMPLES)
 endif()
 
 #------------------------------------------------------------------------------
+# 外部オブジェクトのハンドラ（任意ターゲット。テストと Python が使うので先に）
+#------------------------------------------------------------------------------
+if(TYPESET_HANDLER_MICROTEX)
+    add_subdirectory(handlers/microtex)
+endif()
+if(TYPESET_HANDLER_MERMAID)
+    add_subdirectory(handlers/mermaid)
+endif()
+
+#------------------------------------------------------------------------------
 # テスト
 #------------------------------------------------------------------------------
 if(TYPESET_BUILD_TESTS)
@@ -150,9 +161,6 @@ endif()
 #------------------------------------------------------------------------------
 # Python バインド
 #------------------------------------------------------------------------------
-if(TYPESET_HANDLER_MICROTEX)
-    add_subdirectory(handlers/microtex)
-endif()
 
 # リファレンス（Doxygen があれば）: cmake --build <build> --target docs → build/docs/cpp/html/index.html
 find_package(Doxygen QUIET)

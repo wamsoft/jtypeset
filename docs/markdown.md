@@ -119,6 +119,10 @@ footer: "{page} / {pages}"
 links: footnote           # footnote / inline / none
 math:
   handler: auto           # auto（MicroTeX があれば使う）/ microtex / mathtext / command（command: "..."）/ none
+mermaid:
+  handler: auto           # auto（組み込みがあれば ```mermaid を図にする）/ none（コードのまま）
+  theme: default          # default / neutral
+  font_scale: 0.9         # 図の文字の大きさ（本文に対する比）。font: [sans] で family も選べる（既定は見出しの family）
 highlight: true           # コードブロックの色付け（Pygments）
 highlight-style: default  # Pygments のスタイル名
 tab-width: 4
@@ -182,6 +186,31 @@ def hello():
 
 背景付き・空白保持で組まれます。言語名があり Pygments が入っていれば色が付きます（`highlight: false` で切る）。
 コードの中の `{…}` は置換されません。
+
+### mermaid の図
+
+言語名が `mermaid` の fence は、図として組みます（ブラウザも JavaScript も使いません）。
+
+````markdown
+```mermaid
+flowchart TD
+    A[原稿] --> B{レビュー}
+    B -->|OK| C([入稿])
+    B -->|直し| A
+```
+````
+
+解析と配置（層状配置）は jtypeset が自前で行い、ノードの大きさは文字を実際に組んで測って決めます。
+文字は PDF に字として埋め込まれます。mermaid.js と画素単位で同じ絵にはなりません。対応しているのは次のサブセットです。
+
+- `flowchart` / `graph`（向き TB / TD / BT / LR / RL）。ノードの形 `[]` `()` `([])` `[[]]` `[()]` `(())` `{}` `{{}}` `[//]` `>]` など、
+  線 `-->` `---` `-.->` `==>` `~~~` `--o` `--x` `<-->`、線のラベル（`-->|文字|` / `-- 文字 -->`）、`A & B --> C`。
+  `subgraph` は枠を描かずに中のノードを並べ、`classDef` / `style` / `click` は無視します
+- `sequenceDiagram`。`participant` / `actor`（`as` で別名）、メッセージ（`->>` `-->>` `-x` `-)` など）、`+` / `-` と
+  `activate` / `deactivate`、`Note left of` / `right of` / `over`、`loop` / `alt` / `else` / `opt` / `par` / `critical` / `break`、`autonumber`
+
+それ以外の図（`pie` / `classDiagram` / `gantt` など）や構文エラーは、警告を出してコードブロックのまま組みます。
+`mermaid: {handler: none}` で常にコードのまま出せます。
 
 ### 表（GFM）
 
@@ -290,6 +319,7 @@ pages = conv.layout()
 | 文字が豆腐（□）になる | そのフォントに無い字。`font-body` に別のフォントのキーを続けて書くとフォールバックする |
 | `font not embedded: … (fsType: Restricted License embedding)` | 埋め込みが許可されていないフォント。別のフォントを使う |
 | 数式が `[tex: …]` のまま | `math` のハンドラが無い、または失敗。警告メッセージに原因が出る |
+| mermaid の図がコードのまま | 未対応の図の種類か構文エラー。警告メッセージ（`mermaid: line N: …`）に原因が出る |
 | 表の列が狭い／広い | 列数が 3 以上なら版面いっぱいに広がる。セルの内容の自然幅で配分されるので、長い語を分けるか列を減らす |
 | 版面を確認したい | `--guides` で版面と段の枠を描く |
 | 図がページの先頭に送られる | 図＋キャプションが残りに入らないと次の段へ移る。図を小さくするか位置を変える |
