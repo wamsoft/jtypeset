@@ -8,6 +8,8 @@
  * どれもフォントを持たず、文字の大きさは MeasureFn で受け取る（座標は図の左上原点・y-down・pt）。
  */
 
+#include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -51,6 +53,50 @@ struct PieLayout {
 };
 
 PieLayout layoutPie(const PieChart& pie, const MeasureFn& measure, float fontSize);
+
+//------------------------------------------------------------------------------
+// stateDiagram（Flowchart に写して組む）
+//------------------------------------------------------------------------------
+
+enum class StateKind { Normal, Start, End, Fork, Join, Choice, Note };
+
+struct StateNode {
+    std::u16string id;
+    std::u16string label;               ///< 名前（`state "名前" as id`。無ければ id）
+    std::vector<std::u16string> desc;   ///< `id : 説明`（行ごと）
+    StateKind kind = StateKind::Normal;
+    int parent = -1;                    ///< 属する複合状態（StateComposite の番号）
+    std::vector<std::u16string> classes;
+};
+
+/// 複合状態（`state X { … }`）。中を subgraph として組む
+struct StateComposite {
+    std::u16string id;
+    std::u16string label;
+    int parent = -1;
+    std::optional<FlowDir> dir;
+    std::vector<std::u16string> classes;
+};
+
+struct StateTransition {
+    int from = 0, to = 0;               ///< StateNode の番号（複合状態への線は fromComposite / toComposite）
+    int fromComposite = -1, toComposite = -1;
+    std::u16string label;
+    bool noteLink = false;              ///< 注記とつなぐ線（矢印なしの破線）
+};
+
+struct StateDiagram {
+    FlowDir dir = FlowDir::TB;
+    std::vector<StateNode> nodes;
+    std::vector<StateComposite> composites;
+    std::vector<StateTransition> transitions;
+    std::map<std::u16string, StyleProps> classDefs;
+};
+
+bool parseState(const std::u16string& src, StateDiagram& out, std::string& error);
+
+/// 層状配置に渡す Flowchart にする（ノードの大きさは fixedSize に入れる。番号は StateNode / StateComposite と同じ）
+Flowchart stateToFlowchart(const StateDiagram& d, const MeasureFn& measure, float fontSize);
 
 } // namespace typeset::handlers::mermaid
 

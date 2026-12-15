@@ -487,13 +487,24 @@ void resolveClusterEdges(Flowchart& f) {
         for (int n = 0; n < static_cast<int>(f.nodes.size()); ++n)
             if (f.nodes[n].id == f.clusters[c].id && !f.nodes[n].shaped) { victim = n; break; }
         if (victim < 0) continue;
-        int rep = -1;
+        // 代表: 入る線は中の最初のノード、出る線は中の最後のノード（層の上端・下端に来やすい）
+        // 入れ子の subgraph の名前で作られた仮のノード（後で消える）は代表にしない
+        auto placeholder = [&](int n) {
+            if (f.nodes[n].shaped) return false;
+            for (const FlowCluster& k : f.clusters)
+                if (k.id == f.nodes[n].id) return true;
+            return false;
+        };
+        int first = -1, last = -1;
         for (int n = 0; n < static_cast<int>(f.nodes.size()); ++n)
-            if (n != victim && f.nodes[n].cluster >= 0 && inCluster(f, f.nodes[n].cluster, c)) { rep = n; break; }
-        if (rep < 0) continue;      // 中身の無い subgraph: ノードのまま残す
+            if (n != victim && f.nodes[n].cluster >= 0 && inCluster(f, f.nodes[n].cluster, c) && !placeholder(n)) {
+                if (first < 0) first = n;
+                last = n;
+            }
+        if (first < 0) continue;    // 中身の無い subgraph: ノードのまま残す
         for (FlowEdge& e : f.edges) {
-            if (e.from == victim) { e.from = rep; e.fromCluster = c; }
-            if (e.to == victim) { e.to = rep; e.toCluster = c; }
+            if (e.from == victim) { e.from = last; e.fromCluster = c; }
+            if (e.to == victim) { e.to = first; e.toCluster = c; }
         }
         f.nodes.erase(f.nodes.begin() + victim);
         for (FlowEdge& e : f.edges) {
