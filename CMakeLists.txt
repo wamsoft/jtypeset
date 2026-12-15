@@ -11,7 +11,8 @@ if(NOT CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT} AND EXISTS "$ENV{VCPKG_R
     set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "vcpkg toolchain")
 endif()
 
-# ツール（tools/: Markdown 変換器・md2pdf・ビューワー）。md4c が要るので vcpkg の feature "tools" を足す
+# ツール（tools/: Markdown 変換器・md2pdf）。md4c が要るので vcpkg の feature "tools" を足す。
+# ビューワー（SDL3）は別の feature / option にする予定（ライブラリだけ使うときは SDL3 を取らない。ビューワー化検討.md §9-6）
 # （project() より前に決める。PROJECT_IS_TOP_LEVEL はまだ無いのでソースの位置で判定）
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(_typeset_tools_default ON)

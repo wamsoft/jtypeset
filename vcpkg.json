@@ -22,7 +22,7 @@
   ],
   "features": {
     "tools": {
-      "description": "Command-line tools and viewer (Markdown parser md4c)",
+      "description": "Markdown converter and md2pdf (Markdown parser md4c)",
       "dependencies": [
         "md4c"
       ]
