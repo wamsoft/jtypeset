@@ -56,7 +56,10 @@ dl/        DisplayList        GlyphRun / Path / Rect / Image / Group。レイア
 backend/   raster             glyphware のカバレッジマスク＋自前合成。パスは自前スキャンライン AA。PNG 出力
            pdf_writer         Identity-H でグリフ ID 直書き、hb-subset でサブセット化、Flate 圧縮、画像 XObject
            svg_writer         グリフは <defs>+<use>、画像は data URI
-view/      document_view      連続モードの文書を場所で引く索引（ブロックの二分探索＋ブロック内の帯）と、デバイス行の範囲を描く
+view/      document_text      連続モードの文書の中のテキスト: 点 → 文字（hitText）、選択範囲の矩形とテキスト（表は TSV）、
+                              リンクの当たり（ParagraphFragment::links ← InlineRun::link）、文書内リンクの行き先（BlockResult::anchors）、
+                              検索、組み直しの前後で同じ行を見せる位置の控え（ScrollAnchor）
+           document_view      連続モードの文書を場所で引く索引（ブロックの二分探索＋ブロック内の帯）と、デバイス行の範囲を描く
                               renderRows（ビューワーのタイル用。窓の仕組みには依存しない）。ブロックは自分の上端を 0 行目とする
                               座標で描き、RasterRenderer::render の deviceTop で描く行を動かすので、タイルの分け方で結果が変わらない
 image/     stb_image 読み込み、PNG エンコード、base64

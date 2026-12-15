@@ -70,6 +70,7 @@ set(TYPESET_SOURCES
     src/dl/display_list.cpp
     src/dl/item_index.cpp
     src/view/document_view.cpp
+    src/view/document_text.cpp
     src/image/image.cpp
     src/obj/object.cpp
     src/obj/svg_import.cpp

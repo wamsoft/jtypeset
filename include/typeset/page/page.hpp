@@ -143,6 +143,8 @@ struct PlacedParagraph {
     Role role = Role::Body;
     size_t blockIndex = static_cast<size_t>(-1);   ///< Flow のブロック（柱・段末の脚注は -1）
     size_t item = 0;            ///< dl の何番目の要素から描いたか
+    int row = -1;               ///< 表のセルなら行・列（表の中の位置。セルでなければ -1）
+    int col = -1;
 };
 
 /**

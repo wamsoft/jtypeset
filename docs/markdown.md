@@ -361,6 +361,8 @@ Python 版との違い:
 - 数式のハンドラは `microtex`（MicroTeX 入りのビルド）・`command`・`none`。`mathtext`（matplotlib）はありません
 - `$5 and $10` のように閉じの `$` の直前が空白のときは数式にしません（md4c の規則。Python 版は数式にします）
 - front matter の YAML は部分集合（mapping・列・flow・引用符・`|` `>`）。アンカーやタグは読めません
+- `link_color: "#rrggbb"` でリンクの文字を色付きの下線にできます（C++ 版だけ。ビューワーは既定で `links: none` と
+  合わせて使う）。見出しには文書内リンク `[…](#slug)` の行き先が付きます（GitHub と同じ作り方。ビューワーで飛べる）
 
 それ以外は同じ Flow を作ります（サンプルの Markdown と 34 万字の文書で、全ページの PNG が Python 版と画素単位で一致）。
 

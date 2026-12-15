@@ -60,6 +60,7 @@ struct Options {
     bool hasFooter = true;
     std::string footer = "{page} / {pages}";
     std::string links = "footnote";         ///< footnote / inline / none
+    std::string linkColor;                  ///< リンクの文字色（"#rrggbb"。空なら付けない。ビューワーが使う）
     Value math = Value::makeMap();          ///< handler: auto / microtex / command / none、command、res_dir
     Value mermaid = Value::makeMap();       ///< handler: auto / none、theme、font、font_scale
     std::string figureFormat = "図 {n}";

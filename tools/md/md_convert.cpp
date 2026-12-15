@@ -137,6 +137,7 @@ std::vector<std::string> Options::update(const Value& map) {
         else if (key == "header") { hasHeader = !v.isNull(); header = v.asString(); }
         else if (key == "footer") { hasFooter = !v.isNull(); footer = v.asString(); }
         else if (key == "links") str(links);
+        else if (key == "link_color") str(linkColor);
         else if (key == "math") math = v.isMap() ? v : Value::makeMap();
         else if (key == "mermaid") mermaid = v.isMap() ? v : Value::makeMap();
         else if (key == "figure_format") str(figureFormat);
@@ -369,6 +370,38 @@ bool rubyAt(const std::u16string& t, size_t i, RubyMatch& m) {
 
 bool isAsciiNonSpace(char16_t c) { return c < 0x80 && !(c == ' ' || (c >= 0x09 && c <= 0x0D)); }
 
+/// "#rrggbb" / "#rgb" → 色（読めなければ fallback）
+Paint parseColor(const std::string& s, const Paint& fallback) {
+    std::string h = s.size() > 1 && s[0] == '#' ? s.substr(1) : s;
+    if (h.size() == 3) h = std::string{h[0], h[0], h[1], h[1], h[2], h[2]};
+    if (h.size() != 6 || h.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) return fallback;
+    const unsigned long v = std::stoul(h, nullptr, 16);
+    Paint p;
+    p.color = Color::rgb(static_cast<uint8_t>(v >> 16), static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v));
+    return p;
+}
+
+/// 見出しの文書内リンクの名前（GitHub と同じ: 小文字にし、記号を除き、空白を - に）
+std::string headingSlug(const std::u16string& text) {
+    std::u16string out;
+    for (char16_t c : text) {
+        if (c < 0x80) {
+            if ((c >= u'a' && c <= u'z') || (c >= u'0' && c <= u'9') || c == u'-' || c == u'_') out += c;
+            else if (c >= u'A' && c <= u'Z') out += static_cast<char16_t>(c - u'A' + u'a');
+            else if (c == u' ') out += u'-';
+        } else if (c == 0x3000) {
+            out += u'-';   // 全角空白
+        } else if ((c >= 0x3001 && c <= 0x303F) || (c >= 0xFF01 && c <= 0xFF0F) || (c >= 0xFF1A && c <= 0xFF20) ||
+                   (c >= 0xFF3B && c <= 0xFF40) || (c >= 0xFF5B && c <= 0xFF65) || c == 0xFFFC ||
+                   (c >= 0x2010 && c <= 0x206F && c != 0x2010 && c != 0x2011)) {
+            // 和文の約物・一般句読点は除く
+        } else {
+            out += c;
+        }
+    }
+    return text::utf16ToUtf8(out);
+}
+
 } // namespace
 
 // ------------------------------------------------------------------------------
@@ -395,6 +428,7 @@ struct Converter::Impl {
     WrapMode wrap = WrapMode::Mixed;
     KinsokuLevel kinsoku = KinsokuLevel::Strict;
     int footnoteDepth = 0;
+    std::map<std::string, int> slugCount;   ///< 見出しの slug の重複（2 つ目から -1, -2 …）
 
     TextStyle textStyle(const std::vector<std::string>& family, double size) const {
         TextStyle s;
@@ -792,6 +826,11 @@ struct Converter::Impl {
         bs.spaceBefore = static_cast<Pt>(opts.size * (level == 1 ? 1.6 : level == 2 ? 1.0 : 0.7));
         bs.spaceAfter = static_cast<Pt>(opts.size * (level == 1 ? 0.6 : 0.4));
         bs.label = label;
+        // 文書内リンク [..](#slug) の行き先（GitHub と同じ作り方）
+        if (std::string slug = headingSlug(p.text()); !slug.empty()) {
+            const int n = slugCount[slug]++;
+            bs.anchors.push_back(n == 0 ? slug : slug + "-" + std::to_string(n));
+        }
         if (opts.headingPageBreak && level <= opts.headingPageBreak && !flow.blocks.empty())
             bs.breakBefore = block::BreakKind::Page;
         flow.addHeading(std::move(p), level, bs, opts.numbering && level <= 3);
@@ -1205,6 +1244,11 @@ struct Converter::Impl {
         if (s.italic) st.font.italic = true;     // 斜体 face があればそれを、無ければフェイク斜体
         if (s.underline) st.underline = TextDecoration();
         if (s.strike) st.strikethrough = TextDecoration();
+        if (s.inLink && !opts.linkColor.empty()) {
+            st.fill = parseColor(opts.linkColor, st.fill);
+            st.underline = TextDecoration();
+            st.underline->color = st.fill;
+        }
         return st;
     }
 
@@ -1214,6 +1258,7 @@ struct Converter::Impl {
         r.text = text;
         r.style = curStyle(s, base);
         r.literal = s.code > 0;     // コードは {…} をそのまま出す
+        if (s.inLink) r.link = s.href;
         s.p->runs.push_back(std::move(r));
         s.pos += text.size();
         s.last = text.back();

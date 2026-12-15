@@ -51,6 +51,8 @@ struct InlineRun {
     /// 行内プレースホルダ（大きさ imageSize の空箱。描かない。ホストがウィジェット等を重ねる）
     bool placeholder = false;
     std::string placeholderId;
+    /// リンク先（ビューワーの当たり判定用。"#名前" は文書内のアンカー。見た目は style で付ける）
+    std::string link;
 };
 
 struct Paragraph {
@@ -168,6 +170,13 @@ struct StyleMetrics {
     font::DecorationMetrics decoration; ///< 下線・打消し線の位置と太さ
 };
 
+/// 段落の中のリンクの範囲（元テキストの UTF-16 位置。InlineRun::link から）
+struct LinkSpan {
+    size_t start = 0;
+    size_t end = 0;
+    std::string href;
+};
+
 struct ParagraphFragment {
     std::vector<LineBox> lines;
     std::vector<TextStyle> styles;      ///< PlacedGlyph::styleIndex → スタイル
@@ -181,6 +190,7 @@ struct ParagraphFragment {
     float rotation = 0.0f;              ///< 段落の回転（度。emitParagraph が Group で包む）
     Pt baseSize = 0.0f;
     std::shared_ptr<const std::u16string> text;   ///< 元テキスト（ToUnicode 用）
+    std::vector<LinkSpan> links;        ///< リンクの範囲（段落全体。隣り合う同じリンク先はまとめる）
 
     /// 行 li が占める行送り方向の量（行送り＋行内オブジェクトのための追加）
     Pt lineAdvance(size_t li) const {

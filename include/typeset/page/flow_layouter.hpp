@@ -68,6 +68,13 @@ struct ContinuousOptions {
     Pt notesSpace = 18.0f;
 };
 
+/// 文書内リンクの行き先（連続モード）。名前は BlockStyle::label / anchors、見出しの通し番号 "heading:N"（目次の項目が
+/// リンクする。0 始まり）、脚注の "fn:N"（注）と "fnref:N"（本文の記号）
+struct Anchor {
+    std::string name;
+    Pt pos = 0.0f;              ///< ブロックの局所座標での行送り方向の位置
+};
+
 /**
  * 連続モードで組んだブロック 1 つ。dl と paragraphs はブロックの局所座標（行送り方向の始端が 0。横組みなら
  * y = 0 がブロックの上端で、x はページ座標のまま＝左の余白を含む）。dl.page = {文書の幅, height}
@@ -83,6 +90,7 @@ struct BlockResult {
     Pt height = 0.0f;           ///< spaceBefore / spaceAfter を含めた占有量
     dl::DisplayList dl;
     std::vector<PlacedParagraph> paragraphs;
+    std::vector<Anchor> anchors;
 };
 
 /// 連続モードの結果。ブロックは top の昇順に並び、隙間なく続く（次の top = top + height）

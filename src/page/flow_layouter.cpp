@@ -261,6 +261,7 @@ private:
     struct FootnoteAt {
         size_t charIndex = 0;
         inl::Paragraph note;
+        int number = 0;
     };
     std::optional<Pending> pending_;
     size_t blockItemStart_ = 0;     ///< いま置いているブロックの最初の dl 位置
@@ -430,6 +431,7 @@ private:
 
     // --- 段落の記録（Page::paragraphs）---
     PlacedParagraph::Role curRole_ = PlacedParagraph::Role::Body;   ///< placeParagraphAt が記録する役割
+    int curRow_ = -1, curCol_ = -1;     ///< いま置いている表のセル（emit が記録する）
     /// 段落を dl に描き、置き場所を記録する
     void emit(const inl::ParagraphFragment& frag, Point origin,
               PlacedParagraph::Role role = PlacedParagraph::Role::Body, std::optional<WritingMode> mode = std::nullopt) {
@@ -441,6 +443,8 @@ private:
         pp.origin = origin;
         pp.role = role;
         if (role != PlacedParagraph::Role::Running && role != PlacedParagraph::Role::Footnote) pp.blockIndex = curBlockIndex_;
+        pp.row = curRow_;
+        pp.col = curCol_;
         page().paragraphs.push_back(std::move(pp));
     }
     /// dl を n 要素に切り詰める（巻き戻し）。そこから後に描いた段落の記録も消す
@@ -462,8 +466,14 @@ public:
 
 private:
     const ContinuousOptions* cont_ = nullptr;
-    std::vector<inl::Paragraph> contNotes_;     ///< まだ置いていない注（番号付き）
+    std::vector<FootnoteAt> contNotes_;         ///< まだ置いていない注（番号付き）
+    std::vector<Anchor> contAnchors_;           ///< いまのブロックのアンカー
+    size_t contHeadings_ = 0;                   ///< 置いた見出しの数（"heading:N" の N）
     bool continuous() const { return cont_ != nullptr; }
+    /// 連続モードならアンカーを記録する
+    void anchorHere(const std::string& name, Pt pos) {
+        if (continuous() && !name.empty()) contAnchors_.push_back(Anchor{name, pos});
+    }
     /// 溜まった注を注のブロックとして置く
     void placeNotesBlock();
 };
@@ -786,6 +796,13 @@ void Flower::placeBlock(const block::Block& blk, const PageStart* resume) {
     ensureRegion();
     blockItemStart_ = page().dl.items.size();
     blockNumbering_ = snapshotNumbering();
+    if (continuous() && !resume) {
+        // 見出しは目次の項目から飛べるように通し番号の名前も付ける
+        if (std::holds_alternative<block::HeadingBlock>(blk))
+            anchorHere("heading:" + std::to_string(contHeadings_++), region().used);
+        anchorHere(style->label, region().used);
+        for (const std::string& a : style->anchors) anchorHere(a, region().used);
+    }
 
     if (style->spanColumns && columns_ > 1 && !resume) {
         placeSpanning(blk, *style);
@@ -989,6 +1006,9 @@ void Flower::placeToc(const block::TocBlock& toc, const PageStart* resume) {
         const TextStyle& st = (e.level <= 1) ? st1 : st2;
         const Pt indent = indentUnit * static_cast<float>(std::max(0, e.level - 1));
         inl::Paragraph title = inl::Paragraph::plain(e.title, st);
+        if (continuous()) {
+            for (inl::InlineRun& r : title.runs) r.link = "#heading:" + std::to_string(i);   // 目次 → 見出し
+        }
         title.style.align = Align::Start;
         title.style.firstLineIndent = 0.0f;
         title.style.lineHeight = toc.lineHeight;
@@ -1711,12 +1731,15 @@ void Flower::placeTable(const block::TableBlock& table) {
                 for (int dr = 0; dr < g.rowspan; ++dr) spanExtent += rowH[r + dr];
                 const Pt cellWidth = colStart[g.col + g.colspan] - colStart[g.col] - 2.0f * pad;
                 Pt off = pad + valignOffset(g, spanExtent);
+                curRow_ = static_cast<int>(g.row);
+                curCol_ = static_cast<int>(g.col);
                 for (const inl::Paragraph& p : g.cell->paras) {
                     off += placeParagraphAt(p, top - reg.used + off, colStart[g.col] + pad, cellWidth,
                                             columns[g.col].align == Align::Start
                                                 ? std::nullopt
                                                 : std::optional<Align>(columns[g.col].align));
                 }
+                curRow_ = curCol_ = -1;
             }
             vRules(r, top, top + rowH[r]);
             top += rowH[r];
@@ -1851,7 +1874,10 @@ void Flower::placeTable(const block::TableBlock& table) {
                         layoutFitting(p, shape, cursors[i].charStart, fit, limit - off);
                     if (frag.lines.empty()) break;
                     const Point origin = reg.lineOrigin(top - reg.used + off, pitch, colStart[g.col] + pad);
+                    curRow_ = static_cast<int>(g.row);
+                    curCol_ = static_cast<int>(g.col);
                     emit(frag, origin);
+                    curRow_ = curCol_ = -1;
                     off += frag.blockExtent();
                     if (frag.complete) {
                         cursors[i].para += 1;
@@ -2014,10 +2040,16 @@ std::vector<Flower::FootnoteAt> Flower::numberFootnotes(inl::Paragraph& para, si
                 r.text = marker;
                 FootnoteAt fa;
                 fa.charIndex = pos;
+                fa.number = n;
                 fa.note = resolved(*r.footnote);
                 inl::InlineRun label;
                 label.text = format(opts_.footnoteLabelFormat, n);
                 label.style = fa.note.baseStyle();
+                if (continuous()) {
+                    // 本文の記号 → 注、注の番号 → 本文の記号（ビューワーのリンク）
+                    r.link = "#fn:" + std::to_string(n);
+                    label.link = "#fnref:" + std::to_string(n);
+                }
                 fa.note.runs.insert(fa.note.runs.begin(), std::move(label));
                 out.push_back(std::move(fa));
             }
@@ -2279,7 +2311,17 @@ void Flower::flowParagraph(const inl::Paragraph& paraIn, const block::BlockStyle
             // 注は段末に確保せず、置き方（文末・節末・置かない）に従って後で置く
             if (cont_->notes != NotePlacement::None) {
                 for (const FootnoteAt& fa : footnotes) {
-                    if (fa.charIndex >= frag.charStart && fa.charIndex < frag.charEnd) contNotes_.push_back(fa.note);
+                    if (fa.charIndex < frag.charStart || fa.charIndex >= frag.charEnd) continue;
+                    // 本文の記号のある行の始端
+                    Pt at = usedBefore;
+                    for (size_t li = 0; li < frag.lines.size(); ++li) {
+                        if (fa.charIndex >= frag.lines[li].charStart && fa.charIndex < frag.lines[li].charEnd) {
+                            at = usedBefore + frag.lineCenterOffset(li);
+                            break;
+                        }
+                    }
+                    anchorHere("fnref:" + std::to_string(fa.number), at);
+                    contNotes_.push_back(fa);
                 }
             }
         } else if (notesExtent > 0.0f) {
@@ -2357,12 +2399,15 @@ void Flower::placeNotesBlock() {
     const Pt L = reg.lineLength();
     if (opts_.footnoteRuleThickness > 0.0f && opts_.footnoteRuleLength > 0.0f) {
         fillLogicalRect(0.0f, L * opts_.footnoteRuleLength, reg.used, reg.used + opts_.footnoteRuleThickness,
-                        contNotes_.front().baseStyle().fill);
+                        contNotes_.front().note.baseStyle().fill);
         reg.used += opts_.footnoteRuleThickness;
     }
     reg.used += opts_.footnoteRuleGap;
     curRole_ = PlacedParagraph::Role::Footnote;
-    for (const inl::Paragraph& note : contNotes_) reg.used += placeParagraphAt(note, 0.0f, 0.0f, L);
+    for (const FootnoteAt& fa : contNotes_) {
+        anchorHere("fn:" + std::to_string(fa.number), reg.used);
+        reg.used += placeParagraphAt(fa.note, 0.0f, 0.0f, L);
+    }
     curRole_ = PlacedParagraph::Role::Body;
     contNotes_.clear();
     pageHasContent_ = true;
@@ -2390,6 +2435,8 @@ ContinuousDocument Flower::runContinuous(const ContinuousOptions& copts) {
         br.dl = std::move(page().dl);
         br.dl.page = Size{master().size.w, br.height};
         br.paragraphs = std::move(page().paragraphs);
+        br.anchors = std::move(contAnchors_);
+        contAnchors_.clear();
         page().dl = dl::DisplayList{};
         page().dl.page = master().size;
         page().paragraphs.clear();
