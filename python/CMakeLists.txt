@@ -54,3 +54,9 @@ if(TARGET typeset_microtex)
         COMMENT "copy MicroTeX res into the python package")
     install(DIRECTORY "${TYPESET_MICROTEX_RES_DIR}/" DESTINATION jtypeset/microtex_res)
 endif()
+
+# mermaid（flowchart / sequenceDiagram）ハンドラ
+if(TARGET typeset_mermaid)
+    target_link_libraries(typeset_py PRIVATE typeset_mermaid)
+    target_compile_definitions(typeset_py PRIVATE TYPESET_HAS_MERMAID)
+endif()

@@ -62,7 +62,7 @@ pages[0].save_svg("out_p1.svg")
 | `PageSequence` / `PageMaster` | 判型（`ts.paper.A4` … `ts.paper.landscape(size)`）、余白、段数、書字方向、`header` / `footer`（`RunningText`）、duplex |
 | `FlowLayouter.layout(...)` | ページ列を返す。`fields`（`{title}` 等）、`figure_format` / `table_format` / `equation_format`、`objects`（ObjectRegistry）、`footnote_marker_format` / `footnote_label_format` / `footnote_per_page`、`balance_last_page`、`draw_guides` |
 | `Page` | `number`、`save_png(path, dpi)`、`save_svg(path)`、`to_svg()`。PDF は `save_pdf(pages, path, title, author, subset_fonts, compress)` → `(ok, warnings)` |
-| `ObjectRegistry` | 外部オブジェクトのハンドラ。`add(name, fn)`（fn は request dict → SVG 文字列か `{"svg", "baseline"}`）、`add_command(name, cmd)`、`add_microtex(name, fonts, ...)`（同梱の LaTeX 数式）、`has` / `clear_cache` / `cache_size` / `errors` |
+| `ObjectRegistry` | 外部オブジェクトのハンドラ。`add(name, fn)`（fn は request dict → SVG 文字列か `{"svg", "baseline"}`）、`add_command(name, cmd)`、`add_microtex(name, fonts, ...)`（同梱の LaTeX 数式）、`add_mermaid(name, fonts, family, font_scale, theme)`（mermaid の図）、`has` / `clear_cache` / `cache_size` / `errors` |
 
 本文中の置換: `{page}` `{pages}` `{title}`（柱・ノンブル、`fields` のキー）、`{ref:label}` `{page:label}`（`BlockStyle.label` を付けた
 見出し・図・表・式の番号とページ）、キャプションの `{fig}` `{table}` `{eq}`、索引の `{index:よみ|用語}`。
@@ -213,6 +213,8 @@ layout = ts.layout_paragraph(fonts, result.paragraph, ts.WritingMode.HORIZONTAL_
 ```python
 reg = ts.ObjectRegistry()
 reg.add_microtex("tex", fonts, text_family="serif-ja")       # 同梱の MicroTeX で LaTeX 数式（ts.HAS_MICROTEX が True のビルド）
+reg.add_mermaid("mermaid", fonts, ["sans-ja"])               # mermaid の flowchart / sequenceDiagram（ts.HAS_MERMAID が True のビルド）
+# ts.mermaid_check(src) は解析だけして、組めないときの理由を返す（組めれば ""）
 reg.add_command("plot", "python samples/handlers/plot.py")   # 要求 JSON → 標準出力の SVG
 def bars(req):                                               # Python 関数でも可
     return {"svg": "<svg ...>", "baseline": 20.0}
@@ -259,6 +261,7 @@ pages, warnings = convert_file("report.md", "report.pdf", Options(), png_dpi=0,
 | `header` `footer` | 柱・ノンブル（`{title}` `{page}` `{pages}`） | 題名 / `{page} / {pages}` |
 | `links` | footnote / inline / none | footnote |
 | `math` | `{handler: auto\|microtex\|mathtext\|command\|none}`（`command` は `command: "..."` も） | auto（MicroTeX 入りのビルドならそれで組む） |
+| `mermaid` | `{handler: auto\|none, theme: default\|neutral, font_scale, font}`。```` ```mermaid ```` の fence を図にする | auto（組み込みがあれば図にする） |
 | `highlight` `highlight-style` `tab-width` | Pygments による色付け・スタイル・タブ幅 | true / default / 4 |
 | `title-page` `balance-last-page` `draw-guides` | 表題を独立ページに / 最終ページの段揃え / 版面のガイドを描く | false / true / false |
 | `footnote-marker-format` `footnote-label-format` `footnote-per-page` | 脚注の書式とページごとの番号 | `{n}` / `{n} ` / false |

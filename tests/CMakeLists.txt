@@ -11,5 +11,9 @@ add_executable(typeset_tests
 )
 target_link_libraries(typeset_tests PRIVATE typeset doctest::doctest)
 target_include_directories(typeset_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+if(TARGET typeset_mermaid)
+    target_sources(typeset_tests PRIVATE test_mermaid.cpp)
+    target_link_libraries(typeset_tests PRIVATE typeset_mermaid)
+endif()
 
 add_test(NAME typeset_tests COMMAND typeset_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

@@ -40,6 +40,7 @@ python -m jtypeset.md samples/markdown/report.md -o docs/samples/report_vertical
 | `sample_game` | ゲーム向け。タグ記法、リンクの矩形、ヒットテスト、キャレット、行内プレースホルダ、1 文字ずつの表示、吹き出しへの自動縮小 | `output_game.*` |
 | `sample_intl` | 多言語と欧文の行分割。双方向テキスト、言語ごとのフォント、宣言による遅延ロード、ハイフネーション、折返しの方式、禁則の強弱 | `output_intl.*` |
 | `handlers/microtex/sample_microtex` | MicroTeX による LaTeX 数式（任意ターゲット） | `output_microtex.*` |
+| `handlers/mermaid/sample_mermaid` | mermaid の flowchart / sequenceDiagram をブラウザなしで組む（任意ターゲット） | `output_mermaid.*` |
 
 それぞれ PNG（ページごと）・PDF（全ページ）・SVG（1 ページ目）を出します。
 

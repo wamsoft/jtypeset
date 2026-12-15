@@ -1,0 +1,354 @@
+/**
+ * test_mermaid.cpp — mermaid ハンドラ（解析・層状配置・シーケンス図・描画）
+ *
+ * レイアウトはフォントを使わない固定幅の測りで検算する（ノードが重ならない、線の端がノードの枠に乗る、
+ * 層の順序が流れの向きに並ぶ、ラベルがノードに重ならない）。描画はフォントがあるときだけ。
+ */
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <variant>
+
+#include "mermaid_handler.hpp"
+#include "mermaid_model.hpp"
+#include "typeset/backend/raster.hpp"
+#include "typeset/font/font_set.hpp"
+#include "typeset/page/flow_layouter.hpp"
+#include "typeset/page/page.hpp"
+
+using namespace typeset;
+using namespace typeset::handlers::mermaid;
+
+namespace {
+
+/// 1 字 6pt、1 行 12pt の固定幅
+Size fixedMeasure(const std::u16string& s) {
+    float w = 0.0f;
+    const auto lines = splitLines(s);
+    for (const auto& l : lines) w = std::max(w, 6.0f * static_cast<float>(l.size()));
+    return Size{w, 12.0f * static_cast<float>(lines.size())};
+}
+
+bool overlaps(const Rect& a, const Rect& b, float eps = 0.01f) {
+    return a.x + eps < b.right() && b.x + eps < a.right() && a.y + eps < b.bottom() && b.y + eps < a.bottom();
+}
+
+float distToSegment(Point p, Point a, Point b) {
+    const float vx = b.x - a.x, vy = b.y - a.y;
+    const float l2 = vx * vx + vy * vy;
+    float t = l2 > 0.0f ? ((p.x - a.x) * vx + (p.y - a.y) * vy) / l2 : 0.0f;
+    t = std::max(0.0f, std::min(1.0f, t));
+    const float dx = a.x + vx * t - p.x, dy = a.y + vy * t - p.y;
+    return std::sqrt(dx * dx + dy * dy);
+}
+
+float distToOutline(NodeShape shape, const Rect& box, Point p) {
+    const auto poly = nodeOutline(shape, box, 256);
+    float best = 1e9f;
+    for (size_t k = 0; k < poly.size(); ++k) best = std::min(best, distToSegment(p, poly[k], poly[(k + 1) % poly.size()]));
+    return best;
+}
+
+Point center(const Rect& r) { return Point{r.x + r.w * 0.5f, r.y + r.h * 0.5f}; }
+
+/// レイアウトの共通の検算
+void checkFlowLayout(const Flowchart& c, const FlowLayout& lay) {
+    REQUIRE(lay.nodes.size() == c.nodes.size());
+    REQUIRE(lay.edges.size() == c.edges.size());
+    // ノードどうしが重ならない
+    for (size_t i = 0; i < lay.nodes.size(); ++i)
+        for (size_t j = i + 1; j < lay.nodes.size(); ++j) {
+            INFO("nodes " << i << " / " << j);
+            CHECK_FALSE(overlaps(lay.nodes[i].box, lay.nodes[j].box));
+        }
+    for (size_t e = 0; e < c.edges.size(); ++e) {
+        const PlacedEdge& pe = lay.edges[e];
+        const FlowEdge& ed = c.edges[e];
+        REQUIRE(pe.points.size() >= 2);
+        INFO("edge " << e);
+        // 線の端がノードの枠に乗る
+        CHECK(distToOutline(c.nodes[ed.from].shape, lay.nodes[ed.from].box, pe.points.front()) < 0.05f);
+        CHECK(distToOutline(c.nodes[ed.to].shape, lay.nodes[ed.to].box, pe.points.back()) < 0.05f);
+        // ラベルはどのノードにも重ならない
+        if (pe.hasLabel)
+            for (const PlacedNode& n : lay.nodes) CHECK_FALSE(overlaps(pe.labelBox, n.box));
+    }
+    // 全体の箱に収まる
+    for (const PlacedNode& n : lay.nodes) {
+        CHECK(n.box.x >= 0.0f);
+        CHECK(n.box.y >= 0.0f);
+        CHECK(n.box.right() <= lay.size.w + 0.01f);
+        CHECK(n.box.bottom() <= lay.size.h + 0.01f);
+    }
+}
+
+} // namespace
+
+TEST_CASE("mermaid: diagramKind") {
+    CHECK(diagramKind(u"%% c\n\ngraph TD\nA-->B") == "flowchart");
+    CHECK(diagramKind(u"flowchart LR\n") == "flowchart");
+    CHECK(diagramKind(u"sequenceDiagram\nA->>B: hi") == "sequence");
+    CHECK(diagramKind(u"classDiagram\n") == "");
+}
+
+TEST_CASE("mermaid: flowchart の解析") {
+    Flowchart c;
+    std::string err;
+    REQUIRE(parseFlowchart(u"flowchart LR\n"
+                           u"  %% コメント\n"
+                           u"  A[四角] --> B(角丸) --- C([競技場])\n"
+                           u"  C -.-> D((円)); D ==> E{菱形}\n"
+                           u"  E -->|はい| F[[副処理]]\n"
+                           u"  E -- いいえ --> G[(DB)]\n"
+                           u"  G -. 点線 .-> H{{六角}}\n"
+                           u"  H & F ---> I>旗]:::warn\n"
+                           u"  I --o J[/平行/] --x K[\\逆\\]\n"
+                           u"  K <--> L[\"引用 [括弧] も\"]\n"
+                           u"  L ~~~ A\n"
+                           u"  classDef warn fill:#f96\n",
+                           c, err));
+    CHECK(err.empty());
+    CHECK(c.dir == FlowDir::LR);
+    REQUIRE(c.nodes.size() == 12);
+    CHECK(c.nodes[0].label == u"四角");
+    CHECK(c.nodes[1].shape == NodeShape::Round);
+    CHECK(c.nodes[2].shape == NodeShape::Stadium);
+    CHECK(c.nodes[3].shape == NodeShape::Circle);
+    CHECK(c.nodes[4].shape == NodeShape::Diamond);
+    CHECK(c.nodes[5].shape == NodeShape::Subroutine);
+    CHECK(c.nodes[6].shape == NodeShape::Cylinder);
+    CHECK(c.nodes[7].shape == NodeShape::Hexagon);
+    CHECK(c.nodes[8].shape == NodeShape::Flag);
+    CHECK(c.nodes[9].shape == NodeShape::Parallelogram);
+    CHECK(c.nodes[10].shape == NodeShape::ParallelogramAlt);
+    CHECK(c.nodes[11].label == u"引用 [括弧] も");
+
+    REQUIRE(c.edges.size() == 13);
+    CHECK(c.edges[0].headEnd == EdgeHead::Arrow);
+    CHECK(c.edges[1].headEnd == EdgeHead::None);
+    CHECK(c.edges[2].style == LineStyle::Dotted);
+    CHECK(c.edges[3].style == LineStyle::Thick);
+    CHECK(c.edges[4].label == u"はい");
+    CHECK(c.edges[5].label == u"いいえ");
+    CHECK(c.edges[5].headEnd == EdgeHead::Arrow);
+    CHECK(c.edges[6].label == u"点線");
+    CHECK(c.edges[6].style == LineStyle::Dotted);
+    // H & F ---> I は 2 本、長さ 2
+    CHECK(c.edges[7].from == 7);
+    CHECK(c.edges[8].from == 5);
+    CHECK(c.edges[7].length == 2);
+    CHECK(c.edges[9].headEnd == EdgeHead::Circle);
+    CHECK(c.edges[10].headEnd == EdgeHead::Cross);
+    CHECK(c.edges[11].headStart == EdgeHead::Arrow);
+    CHECK(c.edges[11].headEnd == EdgeHead::Arrow);
+    CHECK(c.edges[12].style == LineStyle::Invisible);
+
+    Flowchart bad;
+    CHECK_FALSE(parseFlowchart(u"graph TD\nA[開いたまま --> B", bad, err));
+    CHECK(err.find("line 2") != std::string::npos);
+}
+
+TEST_CASE("mermaid: 層状配置（TB）— 重ならない・端が枠の上・層の順") {
+    Flowchart c;
+    std::string err;
+    REQUIRE(parseFlowchart(u"graph TD\n"
+                           u"A[開始] --> B{判定}\n"
+                           u"B -->|はい| C[処理 1]\n"
+                           u"B -->|いいえ| D((円))\n"
+                           u"C --> E([終了])\n"
+                           u"D --> E\n"
+                           u"A --> E\n",
+                           c, err));
+    const FlowLayout lay = layoutFlowchart(c, fixedMeasure, FlowLayoutOptions{10.0f});
+    checkFlowLayout(c, lay);
+    // 辺の向きに上から下へ（閉路が無いので反転なし）
+    for (size_t e = 0; e < c.edges.size(); ++e) {
+        CHECK_FALSE(lay.edges[e].reversed);
+        CHECK(lay.nodes[c.edges[e].from].box.bottom() < lay.nodes[c.edges[e].to].box.y);
+        CHECK(lay.nodes[c.edges[e].from].rank < lay.nodes[c.edges[e].to].rank);
+    }
+    // C と D は同じ層で、左右に並ぶ
+    CHECK(lay.nodes[2].rank == lay.nodes[3].rank);
+    CHECK(lay.crossings == 0);
+    // ラベルは辺の中ほど（両端のノードの間）にある
+    const PlacedEdge& yes = lay.edges[1];
+    REQUIRE(yes.hasLabel);
+    CHECK(yes.labelBox.y > lay.nodes[1].box.bottom());
+    CHECK(yes.labelBox.bottom() < lay.nodes[2].box.y);
+}
+
+TEST_CASE("mermaid: 向き LR / RL / BT") {
+    const char16_t* body = u"A[一] --> B[二] --> C[三]\nA --> C\n";
+    struct Case { const char16_t* head; FlowDir dir; };
+    for (const Case& k : {Case{u"graph LR\n", FlowDir::LR}, Case{u"graph RL\n", FlowDir::RL},
+                          Case{u"graph BT\n", FlowDir::BT}, Case{u"graph TB\n", FlowDir::TB}}) {
+        Flowchart c;
+        std::string err;
+        REQUIRE(parseFlowchart(std::u16string(k.head) + body, c, err));
+        CHECK(c.dir == k.dir);
+        const FlowLayout lay = layoutFlowchart(c, fixedMeasure, FlowLayoutOptions{10.0f});
+        checkFlowLayout(c, lay);
+        const Point a = center(lay.nodes[0].box), b = center(lay.nodes[1].box), cc = center(lay.nodes[2].box);
+        switch (k.dir) {
+        case FlowDir::LR: CHECK(a.x < b.x); CHECK(b.x < cc.x); break;
+        case FlowDir::RL: CHECK(a.x > b.x); CHECK(b.x > cc.x); break;
+        case FlowDir::BT: CHECK(a.y > b.y); CHECK(b.y > cc.y); break;
+        case FlowDir::TB: CHECK(a.y < b.y); CHECK(b.y < cc.y); break;
+        }
+    }
+}
+
+TEST_CASE("mermaid: 閉路と自己ループ") {
+    Flowchart c;
+    std::string err;
+    REQUIRE(parseFlowchart(u"graph TD\nA --> B --> C --> A\nB --> B\nC -->|戻る| C\n", c, err));
+    const FlowLayout lay = layoutFlowchart(c, fixedMeasure, FlowLayoutOptions{10.0f});
+    checkFlowLayout(c, lay);
+    int reversed = 0;
+    for (const PlacedEdge& e : lay.edges) reversed += e.reversed ? 1 : 0;
+    CHECK(reversed == 1);
+    CHECK(lay.edges[3].selfLoop);
+    CHECK(lay.edges[4].selfLoop);
+    // 3 つとも別の層
+    CHECK(lay.nodes[0].rank != lay.nodes[1].rank);
+    CHECK(lay.nodes[1].rank != lay.nodes[2].rank);
+    CHECK(lay.nodes[0].rank != lay.nodes[2].rank);
+}
+
+TEST_CASE("mermaid: 交差削減（交差のない二部グラフは 0）") {
+    // 定義順のままだと交差する並べ方
+    Flowchart c;
+    std::string err;
+    REQUIRE(parseFlowchart(u"graph TD\n"
+                           u"A --> X\nB --> Y\nC --> Z\n"
+                           u"A --> P\nB --> Q\nC --> R\n"
+                           u"Z --> S\nX --> T\nY --> U\nT --> V\nS --> V\n",
+                           c, err));
+    const FlowLayout lay = layoutFlowchart(c, fixedMeasure, FlowLayoutOptions{10.0f});
+    checkFlowLayout(c, lay);
+    CHECK(lay.crossings == 0);
+}
+
+TEST_CASE("mermaid: sequenceDiagram の解析と配置") {
+    SequenceDiagram d;
+    std::string err;
+    REQUIRE(parseSequence(u"sequenceDiagram\n"
+                          u"  autonumber\n"
+                          u"  participant A as アリス\n"
+                          u"  actor B as ボブ\n"
+                          u"  A->>+B: こんにちは、長めのメッセージ\n"
+                          u"  B-->>-A: どうも\n"
+                          u"  loop 毎分\n"
+                          u"    A->>A: 自分宛て\n"
+                          u"  end\n"
+                          u"  Note right of B: 右の注記\n"
+                          u"  Note over A,B: 両方にまたがる\n"
+                          u"  alt 成功\n"
+                          u"    A-xC: 新しい参加者\n"
+                          u"  else 失敗\n"
+                          u"    C--)A: 非同期\n"
+                          u"  end\n",
+                          d, err));
+    REQUIRE(d.participants.size() == 3);
+    CHECK(d.participants[0].label == u"アリス");
+    CHECK(d.participants[1].actor);
+    CHECK(d.autonumber);
+    CHECK(d.events[0].activate == 1);
+    CHECK(d.events[1].line == SeqLine::Dotted);
+    CHECK(d.events[1].activate == -1);
+
+    const SequenceLayout lay = layoutSequence(d, fixedMeasure, SeqLayoutOptions{10.0f});
+    // 参加者は左から順、箱は重ならない
+    for (size_t i = 1; i < lay.participants.size(); ++i) {
+        CHECK(lay.participants[i - 1].x < lay.participants[i].x);
+        CHECK(lay.participants[i - 1].top.right() < lay.participants[i].top.x);
+    }
+    // メッセージは上から順に、生命線の間に収まる
+    REQUIRE(lay.messages.size() == 5);
+    for (size_t k = 1; k < lay.messages.size(); ++k) CHECK(lay.messages[k - 1].end.y < lay.messages[k].start.y);
+    for (const SeqPlacedMessage& m : lay.messages) {
+        CHECK(m.start.y > lay.lifelineTop);
+        CHECK(m.end.y < lay.lifelineBottom);
+        if (!m.self) CHECK(m.textSize.w < std::fabs(m.end.x - m.start.x));
+        CHECK(m.number > 0);
+    }
+    // 活性化の箱が 1 つ（A->>+B … B-->>-A）
+    REQUIRE(lay.activations.size() == 1);
+    CHECK(lay.activations[0].participant == 1);
+    // 枠は中のメッセージを含む
+    REQUIRE(lay.frames.size() == 2);
+    for (const SeqPlacedFrame& f : lay.frames) {
+        for (const SeqPlacedMessage& m : lay.messages) {
+            if (m.event > f.start && m.start.y > f.box.y && m.start.y < f.box.bottom()) {
+                CHECK(m.start.x >= f.box.x);
+                CHECK(m.end.x <= f.box.right());
+            }
+        }
+    }
+    CHECK(lay.frames[1].sections.size() == 1);
+    // 注記は重ならない
+    REQUIRE(lay.notes.size() == 2);
+    CHECK_FALSE(overlaps(lay.notes[0].box, lay.notes[1].box));
+    CHECK(lay.size.w > 0.0f);
+    CHECK(lay.size.h > 0.0f);
+}
+
+TEST_CASE("mermaid: ハンドラで描く（フォントがあれば）") {
+    font::FontSet fonts;
+    if (!fonts.loadFile("data/NotoSansJP-Regular.otf", "sans-ja")) {
+        MESSAGE("font not found; skipped");
+        return;
+    }
+    handlers::MermaidOptions mo;
+    mo.family = {"sans-ja"};
+    for (const char16_t* src : {u"graph LR\nA[入力] -->|測る| B{層状配置} -.-> C((出力))\nB ==> D[(保存)]\n",
+                                u"sequenceDiagram\nA->>B: やあ\nNote over A,B: 注記\nB-->>A: 返事\n"}) {
+        const obj::ObjectResult r = handlers::renderMermaid(fonts, src, 10.0f, mo);
+        REQUIRE(r.ok());
+        int glyphs = 0, paths = 0;
+        for (const dl::Item& it : r.items) {
+            if (const auto* g = std::get_if<dl::GlyphRun>(&it)) {
+                glyphs += static_cast<int>(g->glyphs.size());
+                for (const dl::Glyph& gl : g->glyphs) {
+                    CHECK(gl.pos.x >= 0.0f);
+                    CHECK(gl.pos.x <= r.size.w);
+                    CHECK(gl.pos.y >= 0.0f);
+                    CHECK(gl.pos.y <= r.size.h);
+                }
+            } else if (const auto* p = std::get_if<dl::PathItem>(&it)) {
+                ++paths;
+                for (const Point& q : p->path.pts) {
+                    CHECK(q.x >= -0.01f);
+                    CHECK(q.x <= r.size.w + 0.01f);
+                    CHECK(q.y >= -0.01f);
+                    CHECK(q.y <= r.size.h + 0.01f);
+                }
+            }
+        }
+        CHECK(glyphs > 4);
+        CHECK(paths > 3);
+        CHECK_FALSE(r.fonts.empty());
+    }
+    const obj::ObjectResult bad = handlers::renderMermaid(fonts, u"pie\n\"a\": 1", 10.0f, mo);
+    CHECK_FALSE(bad.ok());
+    CHECK(bad.error.find("unsupported") != std::string::npos);
+
+    // Flow に置く（ObjectRegistry 経由）
+    obj::ObjectRegistry reg;
+    reg.add("mermaid", handlers::makeMermaidHandler(fonts, mo));
+    TextStyle body;
+    body.font.family = {"sans-ja"};
+    block::Flow flow;
+    flow.addObject("mermaid", u"graph TD\nA --> B", body);
+    page::PageSequence seq;
+    seq.master.size = page::paper::A5;
+    page::FlowLayoutOptions o;
+    o.objects = &reg;
+    page::FlowLayouter layouter(fonts);
+    const auto pages = layouter.layout(flow, seq, o);
+    REQUIRE(pages.size() == 1);
+    CHECK(reg.errors().empty());
+}
