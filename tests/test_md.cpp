@@ -4,6 +4,7 @@
 #include <variant>
 
 #include "md_convert.hpp"
+#include "md_highlight.hpp"
 #include "md_tree.hpp"
 #include "md_yaml.hpp"
 #include "typeset/text/utf.hpp"
@@ -241,4 +242,68 @@ TEST_CASE("md: 設定の上書き（コマンドライン）は front matter よ
     const auto seq = conv.pageSequence();
     CHECK(seq.master.size.w == doctest::Approx(page::paper::A5.w));
     CHECK(conv.warnings().empty());
+}
+
+TEST_CASE("md: コードの色付け（Lexilla）") {
+    if (!highlightAvailable()) return;
+    CHECK(highlightSupports("CPP"));
+    CHECK(highlightSupports("py"));
+    CHECK_FALSE(highlightSupports("text"));
+
+    const std::string code = "// note\nint main() { return \"s\\n\"; }";
+    std::vector<HighlightSpan> spans;
+    REQUIRE(highlightCode(code, "cpp", spans));
+    // 区間はコード全体を隙間なく覆う
+    REQUIRE_FALSE(spans.empty());
+    CHECK(spans.front().begin == 0);
+    CHECK(spans.back().end == code.size());
+    for (size_t i = 1; i < spans.size(); ++i) {
+        CHECK(spans[i].begin == spans[i - 1].end);
+        CHECK(spans[i].cls != spans[i - 1].cls);
+    }
+    auto classAt = [&](const std::string& word) {
+        const size_t at = code.find(word);
+        for (const auto& s : spans)
+            if (s.begin <= at && at < s.end) return s.cls;
+        return TokenClass::Text;
+    };
+    CHECK(classAt("// note") == TokenClass::Comment);
+    CHECK(classAt("int") == TokenClass::KeywordType);
+    CHECK(classAt("return") == TokenClass::Keyword);
+    CHECK(classAt("\"s") == TokenClass::String);
+    CHECK(classAt("\\n") == TokenClass::StringEscape);
+
+    // 日本語（UTF-8 の多バイト）を含んでも終わる
+    REQUIRE(highlightCode("x = \"日本語\"  # 注釈\n", "python", spans));
+    CHECK(spans.back().end == std::string("x = \"日本語\"  # 注釈\n").size());
+
+    CHECK_FALSE(highlightCode("x", "no-such-language", spans));
+    CHECK(tokenAppearance(TokenClass::Keyword).bold);
+    CHECK(tokenAppearance(TokenClass::Comment).italic);
+    CHECK_FALSE(tokenAppearance(TokenClass::Text).hasColor);
+}
+
+TEST_CASE("md: コードブロックの色付けは highlight で切り替える") {
+    if (!haveFonts() || !highlightAvailable()) return;
+    const std::string md = "```cpp\nint x = 1; // c\n```\n";
+    {
+        Converter conv;
+        const auto paras = blocksOf<block::ParagraphBlock>(conv.convert(md));
+        REQUIRE(paras.size() == 1);
+        CHECK(paras[0]->para.runs.size() > 1);
+        bool colored = false;
+        for (const auto& r : paras[0]->para.runs) {
+            CHECK(r.literal);
+            const Color& c = r.style.fill.color;
+            if (c.r + c.g + c.b > 0) colored = true;
+        }
+        CHECK(colored);
+        CHECK(text8(paras[0]->para) == "int x = 1; // c");
+    }
+    {
+        Converter conv;
+        const auto paras = blocksOf<block::ParagraphBlock>(conv.convert("---\nhighlight: false\n---\n" + md));
+        REQUIRE(paras.size() == 1);
+        CHECK(paras[0]->para.runs.size() == 1);
+    }
 }

@@ -43,6 +43,7 @@ cmake --build build/x64-windows --config Release
 | `TYPESET_HANDLER_MERMAID` | ON | mermaid（flowchart / sequenceDiagram）ハンドラとサンプル。追加の依存なし。Python 拡張にもリンクされる |
 | `TYPESET_HANDLER_MICROTEX` | ON | MicroTeX（LaTeX 数式）ハンドラとサンプル。MicroTeX は FetchContent、tinyxml2 は vcpkg。Python 拡張にもリンクされ、数式フォント（res、2MB）がパッケージに同梱される |
 | `TYPESET_BUILD_TOOLS` | ON（トップレベルのとき） | `tools/` の Markdown 変換器（`typeset_md`）と `md2pdf`。md4c が要るので vcpkg の feature `tools` を自動で足す。wheel のビルドでは OFF |
+| `TYPESET_TOOLS_HIGHLIGHT` | ON | `typeset_md` のコードブロックの色付け（Lexilla）。Lexilla と Scintilla の配布 zip を FetchContent で取って字句解析器を静的ライブラリにする（vcpkg の `lexilla` は Windows 専用なので使わない）。OFF なら単色 |
 | `GLYPHWARE_DIR` | 空 | glyphware のローカルツリー。空なら FetchContent |
 
 ## Python パッケージ（jtypeset）

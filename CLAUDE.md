@@ -65,6 +65,7 @@ python/    jtypeset/          パッケージ（PyPI 名 jtypeset）。`_jtypese
                               コピーを返すので Python 側でリストを作って代入する
 tools/     md/                typeset_md: Markdown（md4c）→ Flow の C++ 変換器（Python 版 jtypeset.md と同じ記法・設定）。
                               md4c に無い脚注・front matter・$$ 数式は md_tree の前処理、YAML は md_yaml の部分集合。
+                              コードの色付けは md_highlight（Lexilla を FetchContent。スタイル番号 → TokenClass → Pygments default の色）。
                               TYPESET_BUILD_TOOLS（vcpkg feature "tools"）。md2pdf/ がコマンドライン、viewer/ は予定
 handlers/  microtex/          MicroTeX（LaTeX 数式）のサンプルハンドラ。任意ターゲット（TYPESET_HANDLER_MICROTEX、vcpkg feature microtex）。
                               tex::Font / TextLayout / Graphics2D を実装して数式を GlyphRun + Path で返す。本体は依存しない

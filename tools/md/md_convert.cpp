@@ -9,6 +9,7 @@
 #include <regex>
 #include <stdexcept>
 
+#include "md_highlight.hpp"
 #include "md_tree.hpp"
 #include "typeset/backend/pdf_writer.hpp"
 #include "typeset/backend/raster.hpp"
@@ -881,7 +882,7 @@ struct Converter::Impl {
         code(n.text, lang);
     }
 
-    void code(const std::string& content, const std::string& /*lang*/) {
+    void code(const std::string& content, const std::string& lang) {
         const std::string text = rstripNewlines(content);
         ParagraphStyle ps;
         ps.preserveSpaces = true;
@@ -891,11 +892,13 @@ struct Converter::Impl {
         ps.tabWidth = opts.tabWidth;
         inl::Paragraph p;
         p.style = ps;
-        inl::InlineRun r;
-        r.text = u16(text);
-        r.style = mono;
-        r.literal = true;   // コードブロックは {...} を置換しない
-        p.runs.push_back(std::move(r));
+        if (!highlight(p, text, lang)) {
+            inl::InlineRun r;
+            r.text = u16(text);
+            r.style = mono;
+            r.literal = true;   // コードブロックは {...} を置換しない
+            p.runs.push_back(std::move(r));
+        }
         block::BlockStyle bs;
         bs.background = Color{242, 242, 242, 255};
         bs.padding = static_cast<Pt>(opts.size * 0.6);
@@ -903,6 +906,27 @@ struct Converter::Impl {
         bs.spaceBefore = static_cast<Pt>(opts.size * 0.4);
         bs.spaceAfter = static_cast<Pt>(opts.size * 0.8);
         flow.addParagraph(std::move(p), bs);
+    }
+
+    /// fence の言語名に応じて色を付ける（Lexilla。opts.highlight が false・言語名が無い・知らない言語なら false を返し、
+    /// 呼び出し側が単色で組む）。種類ごとの色は Pygments の default スタイルに合わせてある
+    bool highlight(inl::Paragraph& p, const std::string& text, const std::string& lang) {
+        if (!opts.highlight || lang.empty() || !highlightStyleSupported(opts.highlightStyle)) return false;
+        std::vector<HighlightSpan> spans;
+        if (!highlightCode(text, lang, spans)) return false;
+        for (const HighlightSpan& sp : spans) {
+            if (sp.end <= sp.begin) continue;
+            const TokenAppearance a = tokenAppearance(sp.cls, opts.highlightStyle);
+            inl::InlineRun r;
+            r.text = u16(text.substr(sp.begin, sp.end - sp.begin));
+            r.style = mono;
+            if (a.hasColor) r.style.fill = a.color;
+            if (a.bold) r.style.font.weight = 700;
+            if (a.italic) r.style.fakeItalic = true;
+            r.literal = true;
+            p.runs.push_back(std::move(r));
+        }
+        return true;
     }
 
     /// 表のセルでは `\|` はコードの中でも `|`（GFM。md4c はコードの中の `\` を残す）

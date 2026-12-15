@@ -353,7 +353,11 @@ pages = conv.layout()
 
 Python 版との違い:
 
-- コードブロックの色付け（Pygments）は無く、単色で組みます（`highlight` は効きません）
+- コードブロックの色付けは Pygments ではなく Lexilla（Scintilla の字句解析器）で行います。色は Pygments の `default`
+  スタイルに合わせてありますが、トークンの分け方は少し違います（`import` の後のモジュール名に色が付かない等）。
+  `highlight-style` は `default` だけで、他の名前なら単色で組みます。言語名は C / C++ / C# / Java / JavaScript /
+  TypeScript / Go / Rust / Python / Ruby / Perl / Lua / シェル / PowerShell / バッチ / SQL / JSON / YAML / TOML / INI /
+  CMake / Makefile / CSS / HTML / XML / Markdown / diff（と別名）。ビルドで `TYPESET_TOOLS_HIGHLIGHT=OFF` にすると単色です
 - 数式のハンドラは `microtex`（MicroTeX 入りのビルド）・`command`・`none`。`mathtext`（matplotlib）はありません
 - `$5 and $10` のように閉じの `$` の直前が空白のときは数式にしません（md4c の規則。Python 版は数式にします）
 - front matter の YAML は部分集合（mapping・列・flow・引用符・`|` `>`）。アンカーやタグは読めません
