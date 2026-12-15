@@ -66,7 +66,20 @@ struct ContinuousOptions {
     Pt breakSpace = 24.0f;
     /// 注のブロックの前のアキ（この後に罫と FlowLayoutOptions::footnoteRuleGap）
     Pt notesSpace = 18.0f;
+
+    /**
+     * 範囲だけ組む（見えている所から組み直す。ビューワー化検討.md §7.4）: Flow のブロック [firstBlock, endBlock)。
+     * firstBlock > 0 なら resumeFrom（同じ Flow を前に組んだ結果。幅は違ってよい）のそのブロックの再開点
+     * （BlockResult::resume。採番の状態）から組む。再開点が無ければ先頭から組んで範囲の分だけ返す。
+     * 範囲を組むときは注のブロックを作らない。top は resumeFrom のそのブロックの top から（無ければ 0 から）
+     */
+    size_t firstBlock = 0;
+    size_t endBlock = static_cast<size_t>(-1);
+    const struct ContinuousDocument* resumeFrom = nullptr;
 };
+
+/// 連続モードでブロックを組み始める時点の採番の状態（中身は flow_layouter.cpp。範囲の組み直しの再開点）
+struct ContinuousResume;
 
 /// 文書内リンクの行き先（連続モード）。名前は BlockStyle::label / anchors、見出しの通し番号 "heading:N"（目次の項目が
 /// リンクする。0 始まり）、脚注の "fn:N"（注）と "fnref:N"（本文の記号）
@@ -91,6 +104,8 @@ struct BlockResult {
     dl::DisplayList dl;
     std::vector<PlacedParagraph> paragraphs;
     std::vector<Anchor> anchors;
+    /// このブロックを組み始める時点の採番の状態（Kind::Block だけ。ContinuousOptions::resumeFrom で使う）
+    std::shared_ptr<const ContinuousResume> resume;
 };
 
 /// 連続モードの結果。ブロックは top の昇順に並び、隙間なく続く（次の top = top + height）
@@ -104,6 +119,10 @@ struct ContinuousDocument {
 class FlowLayouter {
 public:
     explicit FlowLayouter(font::FontSet& fonts) : fonts_(fonts) {}
+
+    /// シェイピングのキャッシュを使う（幅を変えて組み直すときに使い回す。nullptr で使わない）
+    void setShapeCache(std::shared_ptr<inl::ShapeCache> cache) { shapeCache_ = std::move(cache); }
+    const std::shared_ptr<inl::ShapeCache>& shapeCache() const { return shapeCache_; }
 
     std::vector<Page> layout(const block::Flow& flow, const PageSequence& seq,
                              const FlowLayoutOptions& opts = {});
@@ -124,6 +143,7 @@ public:
 
 private:
     font::FontSet& fonts_;
+    std::shared_ptr<inl::ShapeCache> shapeCache_;
 };
 
 } // namespace typeset::page

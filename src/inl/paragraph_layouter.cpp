@@ -8,7 +8,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
+#include <type_traits>
 
 #include "typeset/inl/item_builder.hpp"
 #include "typeset/inl/shaper.hpp"
@@ -254,6 +256,111 @@ void ParagraphLayouter::applyEllipsis(ParagraphFragment& frag, const Paragraph& 
     line.length = line.naturalLength;
 }
 
+//------------------------------------------------------------------------------
+// シェイピングのキャッシュ
+//------------------------------------------------------------------------------
+
+struct ShapeCacheEntry {
+    ShapedText shaped;
+    std::vector<LineItem> items;
+    size_t bytes = 0;
+};
+
+std::shared_ptr<const ShapeCacheEntry> ShapeCache::find(const std::string& key) {
+    std::lock_guard<std::mutex> lk(m_);
+    auto it = map_.find(key);
+    if (it == map_.end()) {
+        ++misses_;
+        return nullptr;
+    }
+    ++hits_;
+    return it->second;
+}
+
+void ShapeCache::insert(const std::string& key, std::shared_ptr<const ShapeCacheEntry> entry) {
+    std::lock_guard<std::mutex> lk(m_);
+    const size_t add = entry->bytes + key.size() + 64;
+    if (bytes_ + add > maxBytes_) {
+        // 上限を越えたら全部捨てる（幅を変えるたびに全段落を引くので、古いものから捨てても効きは変わらない）
+        map_.clear();
+        bytes_ = 0;
+    }
+    if (map_.emplace(key, std::move(entry)).second) bytes_ += add;
+}
+
+void ShapeCache::clear() {
+    std::lock_guard<std::mutex> lk(m_);
+    map_.clear();
+    bytes_ = 0;
+}
+
+size_t ShapeCache::bytes() const { std::lock_guard<std::mutex> lk(m_); return bytes_; }
+size_t ShapeCache::entries() const { std::lock_guard<std::mutex> lk(m_); return map_.size(); }
+size_t ShapeCache::hits() const { std::lock_guard<std::mutex> lk(m_); return hits_; }
+size_t ShapeCache::misses() const { std::lock_guard<std::mutex> lk(m_); return misses_; }
+
+namespace {
+
+/// 鍵へバイト列を足す
+struct KeyWriter {
+    std::string& k;
+    template <class T>
+    void pod(const T& v) {
+        static_assert(std::is_trivially_copyable<T>::value, "pod");
+        k.append(reinterpret_cast<const char*>(&v), sizeof(T));
+    }
+    void str(const std::string& s) { pod(s.size()); k.append(s); }
+    void str(const std::u16string& s) {
+        pod(s.size());
+        k.append(reinterpret_cast<const char*>(s.data()), s.size() * sizeof(char16_t));
+    }
+    /// 形に効くスタイルの項目（色・縁取り・影・層・下線・打消し線は描くときだけ使う）
+    void style(const TextStyle& st) {
+        pod(st.font.family.size());
+        for (const std::string& f : st.font.family) str(f);
+        pod(st.font.weight);
+        pod(st.font.italic);
+        pod(st.font.variations.size());
+        for (const auto& [axis, value] : st.font.variations) { str(axis); pod(value); }
+        pod(st.size);
+        pod(st.letterSpacing);
+        pod(st.orientation.has_value());
+        if (st.orientation) pod(*st.orientation);
+        pod(st.scaleX);
+        pod(st.scaleY);
+        pod(st.fakeBold);
+        pod(st.fakeItalic);
+        pod(st.baselineShift);
+        str(st.language);
+        pod(st.emojiPresentation);
+        pod(st.features.size());
+        for (const std::string& f : st.features) str(f);
+    }
+    void spacing(const SpacingOptions& o) {
+        pod(o.punctuationSpacing);
+        pod(o.kinsoku);
+        pod(o.weakKinsokuPenalty);
+        str(o.lineStartProhibited);
+        str(o.lineStartAllowed);
+        str(o.lineEndProhibited);
+        str(o.lineEndAllowed);
+        pod(o.hangingPunctuation);
+        pod(o.latinGap);
+        pod(o.kanjiSkipStretch);
+        pod(o.kanjiSkipShrink);
+    }
+};
+
+size_t entryBytes(const ShapeCacheEntry& e) {
+    size_t n = sizeof(ShapeCacheEntry) + e.shaped.sourceText.size() * 2 +
+               e.shaped.glyphs.size() * sizeof(PlacedGlyph) + e.shaped.clusters.size() * sizeof(ShapedCluster) +
+               e.items.size() * sizeof(LineItem);
+    for (const LineItem& it : e.items) n += (it.glyphs.size() + it.breakGlyphs.size()) * sizeof(PlacedGlyph);
+    return n;
+}
+
+} // namespace
+
 ParagraphFragment ParagraphLayouter::layout(const Paragraph& paraIn, WritingMode wm,
                                             const LineShapeProvider& shape,
                                             size_t charStart, int maxLines,
@@ -414,14 +521,56 @@ ParagraphFragment ParagraphLayouter::layoutOnce(const Paragraph& para, WritingMo
 
             ShapeContext sctx{fonts_, wm, para.style.orientation, &frag.styles, &images, &imageSizes, &objects,
                               &frag.placeholders, para.style.direction};
-            const ShapedText shaped = shapeText(sub, runs, sctx);
-
             ItemBuildContext ictx{fonts_, wm, para.style.orientation, &frag.styles, &base,
                                   base.letterSpacing, para.style.preserveSpaces, bo.wrap,
                                   &para.style.tabStops, para.style.tabWidth,
                                   bo.hyphenation, bo.hyphenPenalty, bo.hyphenMinLeft, bo.hyphenMinRight};
-            const std::vector<LineItem> items =
-                buildLineItems(shaped, anns, para.style.spacing, ictx);
+            // シェイピングと Box / Glue / Penalty 列は行長に依存しないので、キャッシュがあれば使い回す
+            std::string key;
+            std::shared_ptr<const ShapeCacheEntry> cached;
+            const bool cacheable = shapeCache_ && anns.empty();
+            if (cacheable) {
+                KeyWriter w{key};
+                w.str(sub);
+                w.pod(wm);
+                w.pod(para.style.orientation);
+                w.pod(para.style.direction);
+                w.pod(runs.size());
+                for (const StyleRun& r : runs) {
+                    w.pod(r.start - pos);
+                    w.pod(r.end - pos);
+                    w.pod(r.styleIndex);
+                    w.style(frag.styles[r.styleIndex]);
+                    w.pod(images[r.styleIndex].get());
+                    w.pod(imageSizes[r.styleIndex]);
+                    w.pod(objects[r.styleIndex].get());
+                    w.pod(static_cast<bool>(frag.placeholders[r.styleIndex]));
+                }
+                w.style(base);
+                w.pod(para.style.preserveSpaces);
+                w.pod(bo.wrap);
+                w.pod(para.style.tabStops.size());
+                for (const TabStop& t : para.style.tabStops) { w.pod(t.position); w.pod(t.align); w.pod(t.decimalChar); }
+                w.pod(para.style.tabWidth);
+                w.pod(bo.hyphenation);
+                w.pod(bo.hyphenPenalty);
+                w.pod(bo.hyphenMinLeft);
+                w.pod(bo.hyphenMinRight);
+                w.spacing(para.style.spacing);
+                cached = shapeCache_->find(key);
+            }
+            if (!cached) {
+                auto e = std::make_shared<ShapeCacheEntry>();
+                e->shaped = shapeText(sub, runs, sctx);
+                e->items = buildLineItems(e->shaped, anns, para.style.spacing, ictx);
+                if (cacheable) {
+                    e->bytes = entryBytes(*e);
+                    shapeCache_->insert(key, e);
+                }
+                cached = std::move(e);
+            }
+            const ShapedText& shaped = cached->shaped;
+            const std::vector<LineItem>& items = cached->items;
 
             const Pt indentPt = paraHead ? para.style.firstLineIndent * baseSize : 0.0f;
             // 1 行目は一字下げ、2 行目以降はぶら下げインデント、途中からの字下げ（Indent 注記）は行頭の文字で決まる

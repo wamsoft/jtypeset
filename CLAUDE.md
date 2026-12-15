@@ -38,6 +38,8 @@ inl/       shaper             Itemizer（スタイル・face・向き）＋ Harf
            item_builder       クラスタ列＋注記 → Box / Glue / Penalty（禁則・ぶら下げ・ルビ・縦中横・圏点・割注・字取り）
            line_breaker       Greedy / Knuth–Plass。行長は LineShapeProvider::at(lineIndex) で行ごと（\parshape）
            paragraph          Paragraph → ParagraphFragment（LineBox 列）。charStart からの再開と maxLines。
+                              ShapeCache: 行長に依存しないシェイピングと Box/Glue/Penalty 列を（形に効くスタイルの）鍵で使い回す
+                              （幅を変えた組み直し用。注記のある行は持たない。FlowLayouter::setShapeCache で渡す）。
                               行内オブジェクト／画像が行送りの箱から出る行は extraBefore/After で送りを広げる
                               （行位置は lineCenterOffset、消費量は blockExtent。等間隔の pitch × n を仮定しない）
 block/     Block              段落・見出し・罫線・ラベル付き段落・画像・表・セクション、BlockStyle（orphans/widows/keepWithNext/改ページ）
@@ -49,7 +51,8 @@ page/      PageMaster/Region  判型・余白・段。Region は排除領域（�
                               表は owner グリッド（colspan / rowspan）で罫線を決め、段より高い行はセルごとに続きから分ける。
                               脚注は段落を組む前に番号を振り、断片に載る注の高さを Region::reserved に確保して finishPage で描く。
                               描いた段落は Page::paragraphs に記録する（emit() 経由。巻き戻しは truncateItems / insertItem）。
-                              layoutContinuous はページに分けずブロックごとの局所座標の dl を返す（ビューワー用。1 パス）
+                              layoutContinuous はページに分けずブロックごとの局所座標の dl を返す（ビューワー用。1 パス）。
+                              ブロックごとの再開点（BlockResult::resume。採番の状態）から範囲だけ組み直せる（ContinuousOptions::firstBlock）
 dl/        DisplayList        GlyphRun / Path / Rect / Image / Group。レイアウトと backend の分割線
            glyph_transform    グリフ固有の変形（回転・平体長体・斜体）。3 backend で共有
            item_index         要素の保守的な外接矩形（conservativeBounds）と縦の帯の索引（BandIndex）。間引き描画用

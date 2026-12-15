@@ -3,8 +3,10 @@
 
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "typeset/dl/display_list.hpp"
@@ -210,9 +212,40 @@ struct ParagraphFragment {
     }
 };
 
+/**
+ * シェイピングのキャッシュ（ビューワー化検討.md §7.2-1）。行長に依存しない部分（シェイピングと Box / Glue / Penalty 列）を、
+ * テキスト・スタイル（形に効く項目だけ。色・縁取り・下線は含めない）・行内オブジェクト・段落の設定の鍵で持つ。
+ * 幅を変えて組み直すときに使い回す。注記（ルビ・圏点・縦中横など）のある行は持たない。
+ *
+ * 複数の ParagraphLayouter / スレッドで共有できる（内部で排他）。フォントの登録を変えたら clear() すること
+ */
+struct ShapeCacheEntry;
+class ShapeCache {
+public:
+    explicit ShapeCache(size_t maxBytes = static_cast<size_t>(256) << 20) : maxBytes_(maxBytes) {}
+    std::shared_ptr<const ShapeCacheEntry> find(const std::string& key);
+    void insert(const std::string& key, std::shared_ptr<const ShapeCacheEntry> entry);
+    void clear();
+    size_t bytes() const;
+    size_t entries() const;
+    size_t hits() const;
+    size_t misses() const;
+
+private:
+    mutable std::mutex m_;
+    std::unordered_map<std::string, std::shared_ptr<const ShapeCacheEntry>> map_;
+    size_t bytes_ = 0;
+    size_t maxBytes_;
+    size_t hits_ = 0, misses_ = 0;
+};
+
 class ParagraphLayouter {
 public:
     explicit ParagraphLayouter(font::FontSet& fonts) : fonts_(fonts) {}
+
+    /// シェイピングのキャッシュを使う（nullptr で使わない）
+    void setShapeCache(std::shared_ptr<ShapeCache> cache) { shapeCache_ = std::move(cache); }
+    const std::shared_ptr<ShapeCache>& shapeCache() const { return shapeCache_; }
 
     /**
      * 段落を組む
@@ -235,6 +268,7 @@ private:
                        const LineShapeProvider& shape);
     font::FontSet& fonts_;
     std::vector<Pt> lineIndents_;   ///< Indent 注記による行ごとの字下げ（layout の反復で埋める。負は無し）
+    std::shared_ptr<ShapeCache> shapeCache_;
 };
 
 /**
