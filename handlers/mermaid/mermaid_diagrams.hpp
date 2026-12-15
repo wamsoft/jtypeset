@@ -195,6 +195,47 @@ ErBoxMetrics erBoxMetrics(const ErEntity& e, const MeasureFn& measure, const Mea
 /// 層状配置に渡す Flowchart にする（番号は ErEntity と同じ）
 Flowchart erToFlowchart(const ErDiagram& d, const MeasureFn& measure, const MeasureFn& measureBold, float fontSize);
 
+//------------------------------------------------------------------------------
+// gantt
+//------------------------------------------------------------------------------
+
+struct GanttTask {
+    std::u16string name, id;
+    int section = -1;                   ///< GanttChart::sections の番号（-1 = 区分なし）
+    bool done = false, active = false, crit = false, milestone = false;
+    double start = 0.0, end = 0.0;      ///< 1970-01-01 からの日数（小数は時刻）
+};
+
+struct GanttChart {
+    std::u16string title;
+    std::u16string axisFormat = u"%Y-%m-%d";
+    std::vector<std::u16string> sections;
+    std::vector<GanttTask> tasks;
+};
+
+/// 解析して日付を解決する（dateFormat・after / until・期間・excludes weekends・inclusiveEndDates）
+bool parseGantt(const std::u16string& src, GanttChart& out, std::string& error);
+
+/// 1970-01-01 からの日数を strftime 風の書式（%Y %y %m %d %e %H %M %S %b %a %j %%）で書く
+std::u16string formatGanttDate(double days, const std::u16string& format);
+
+struct GanttLayout {
+    Rect titleBox;
+    Rect chart;                         ///< 棒を置く範囲（時間軸の目盛りは下）
+    double t0 = 0.0, t1 = 1.0;          ///< chart の左端・右端の日時
+    std::vector<Rect> bars;             ///< タスクごと（マイルストーンは菱形の外接）
+    std::vector<Rect> taskText;         ///< タスク名の箱
+    std::vector<bool> textInside;       ///< 名前を棒の中に置く
+    std::vector<Rect> sectionBands;     ///< 区分ごとの帯（全幅）
+    std::vector<Rect> sectionText;      ///< 区分名の箱（左の欄）
+    std::vector<float> tickX;
+    std::vector<std::u16string> tickLabel;
+    std::vector<Rect> tickText;
+    Size size;
+};
+
+GanttLayout layoutGantt(const GanttChart& g, const MeasureFn& measure, float fontSize);
+
 } // namespace typeset::handlers::mermaid
 
 #endif

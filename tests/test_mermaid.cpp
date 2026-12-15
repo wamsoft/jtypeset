@@ -885,3 +885,67 @@ TEST_CASE("mermaid: erDiagram") {
     CHECK_FALSE(parseEr(u"erDiagram\nA {\n", bad, err));
     CHECK(diagramKind(u"erDiagram\n") == "er");
 }
+
+TEST_CASE("mermaid: gantt") {
+    GanttChart g;
+    std::string err;
+    REQUIRE(parseGantt(u"gantt\n"
+                       u"  title 計画\n"
+                       u"  dateFormat YYYY-MM-DD\n"
+                       u"  axisFormat %m/%d\n"
+                       u"  section 設計\n"
+                       u"  要件定義 :done, a1, 2026-01-05, 5d\n"
+                       u"  設計 :active, a2, after a1, 1w\n"
+                       u"  section 実装\n"
+                       u"  実装 :crit, b1, after a2, 2026-01-30\n"
+                       u"  試験 :3d\n"
+                       u"  先行 :c1, after b2, 2d\n"
+                       u"  後続 :b2, 2026-02-10, 1d\n"
+                       u"  準備 :p1, 2026-02-01, until b2\n"
+                       u"  リリース :milestone, m1, after c1, 0d\n",
+                       g, err));
+    REQUIRE(g.tasks.size() == 8);
+    CHECK(g.title == u"計画");
+    REQUIRE(g.sections.size() == 2);
+    const double jan5 = 20458.0;    // 2026-01-05 は 1970-01-01 から 20458 日
+    CHECK(g.tasks[0].start == doctest::Approx(jan5));
+    CHECK(g.tasks[0].end == doctest::Approx(jan5 + 5));
+    CHECK(g.tasks[0].done);
+    CHECK(g.tasks[1].start == doctest::Approx(jan5 + 5));    // after a1
+    CHECK(g.tasks[1].end == doctest::Approx(jan5 + 12));
+    CHECK(g.tasks[2].crit);
+    CHECK(g.tasks[2].end == doctest::Approx(jan5 + 25));      // 2026-01-30
+    CHECK(g.tasks[3].start == doctest::Approx(g.tasks[2].end)); // 前のタスクの続き
+    CHECK(g.tasks[4].start == doctest::Approx(jan5 + 37));    // 後ろのタスクを after で指す
+    CHECK(g.tasks[6].end == doctest::Approx(g.tasks[5].start));  // until b2
+    CHECK(g.tasks[7].milestone);
+    CHECK(g.tasks[7].start == doctest::Approx(g.tasks[4].end));
+    CHECK(g.tasks[3].section == 1);
+    CHECK(formatGanttDate(jan5, u"%Y-%m-%d %a %b %e") == u"2026-01-05 Mon Jan 5");
+
+    // 土日を除く: 金曜から 2d は火曜の 0 時まで
+    GanttChart w;
+    REQUIRE(parseGantt(u"gantt\nexcludes weekends\nA :2026-01-09, 2d\n", w, err));
+    CHECK(w.tasks[0].end == doctest::Approx(jan5 + 8));
+
+    const GanttLayout L = layoutGantt(g, fixedMeasure, 10.0f);
+    REQUIRE(L.bars.size() == 8);
+    for (size_t k = 0; k < g.tasks.size(); ++k) {
+        CHECK(L.bars[k].x >= L.chart.x - L.bars[k].h * 0.5f - 0.01f);
+        CHECK(L.bars[k].right() <= L.chart.right() + L.bars[k].h * 0.5f + 0.01f);
+        CHECK(L.taskText[k].right() <= L.size.w);
+        if (k > 0) CHECK(L.bars[k].y > L.bars[k - 1].y);
+    }
+    // 棒の位置は日時に比例
+    const float x0 = L.bars[0].x, x1 = L.bars[1].x;
+    CHECK((x1 - x0) / L.chart.w == doctest::Approx(5.0 / (L.t1 - L.t0)).epsilon(0.001));
+    REQUIRE(L.tickX.size() >= 2);
+    for (size_t k = 1; k < L.tickText.size(); ++k) CHECK(L.tickText[k].x > L.tickText[k - 1].right());
+    CHECK(L.sectionBands.size() == 2);
+
+    GanttChart bad;
+    CHECK_FALSE(parseGantt(u"gantt\nA :after zz, 1d\n", bad, err));
+    CHECK_FALSE(parseGantt(u"gantt\nA :x1, after x2, 1d\nB :x2, after x1, 1d\n", bad, err));
+    CHECK_FALSE(parseGantt(u"gantt\nA :2026-13-01, 1d\n", bad, err));
+    CHECK(diagramKind(u"gantt\n") == "gantt");
+}

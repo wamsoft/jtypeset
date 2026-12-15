@@ -400,6 +400,10 @@ obj::ObjectResult parseAndRender(const std::u16string& source, Canvas* cv, const
         ErDiagram d;
         run(d, parseEr, renderEr);
         if (error.empty() && d.entities.empty()) error = "no entities";
+    } else if (kind == "gantt") {
+        GanttChart g;
+        run(g, parseGantt, renderGantt);
+        if (error.empty() && g.tasks.empty()) error = "no tasks";
     } else {
         error = "unsupported diagram type";
     }

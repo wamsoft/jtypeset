@@ -330,6 +330,7 @@ obj::ObjectResult renderPie(Canvas& cv, const PieChart& pie, const Theme& th);
 obj::ObjectResult renderState(Canvas& cv, const StateDiagram& d, const Theme& th);
 obj::ObjectResult renderClass(Canvas& cv, const ClassDiagram& d, const Theme& th);
 obj::ObjectResult renderEr(Canvas& cv, const ErDiagram& d, const Theme& th);
+obj::ObjectResult renderGantt(Canvas& cv, const GanttChart& g, const Theme& th);
 
 } // namespace typeset::handlers::mermaid
 
