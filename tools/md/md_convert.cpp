@@ -1446,7 +1446,9 @@ struct Converter::Impl {
         return seq;
     }
 
-    std::vector<page::Page> layout() {
+    std::vector<page::Page> layout() { return layout(pageSequence()); }
+
+    std::vector<page::Page> layout(const page::PageSequence& seq) {
         const Options& o = opts;
         page::FlowLayouter layouter(fonts);
         page::FlowLayoutOptions lo;
@@ -1460,7 +1462,7 @@ struct Converter::Impl {
         lo.footnoteMarkerFormat = u16(o.footnoteMarkerFormat);
         lo.footnoteLabelFormat = u16(o.footnoteLabelFormat);
         lo.footnotePerPage = o.footnotePerPage;
-        std::vector<page::Page> pages = layouter.layout(flow, pageSequence(), lo);
+        std::vector<page::Page> pages = layouter.layout(flow, seq, lo);
         if (registry)
             for (const std::string& e : registry->errors()) warnings.push_back(e);
         return pages;
@@ -1481,6 +1483,7 @@ const block::Flow& Converter::convert(const std::string& markdown) {
 }
 
 std::vector<page::Page> Converter::layout() { return impl_->layout(); }
+std::vector<page::Page> Converter::layout(const page::PageSequence& seq) { return impl_->layout(seq); }
 page::PageSequence Converter::pageSequence() const { return impl_->pageSequence(); }
 const block::Flow& Converter::flow() const { return impl_->flow; }
 const Options& Converter::options() const { return impl_->opts; }

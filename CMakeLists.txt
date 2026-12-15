@@ -12,7 +12,6 @@ if(NOT CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT} AND EXISTS "$ENV{VCPKG_R
 endif()
 
 # ツール（tools/: Markdown 変換器・md2pdf）。md4c が要るので vcpkg の feature "tools" を足す。
-# ビューワー（SDL3）は別の feature / option にする予定（ライブラリだけ使うときは SDL3 を取らない。ビューワー化検討.md §9-6）
 # （project() より前に決める。PROJECT_IS_TOP_LEVEL はまだ無いのでソースの位置で判定）
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(_typeset_tools_default ON)
@@ -20,8 +19,16 @@ else()
     set(_typeset_tools_default OFF)
 endif()
 option(TYPESET_BUILD_TOOLS "Build command-line tools (tools/: Markdown converter, md2pdf; needs md4c)" ${_typeset_tools_default})
+# ビューワー（tools/viewer、SDL3）。既定は OFF。ライブラリ（typeset / typeset_md）は SDL3 を見ない（ビューワー化検討.md §9-6）
+option(TYPESET_BUILD_VIEWER "Build the Markdown viewer (tools/viewer; needs SDL3 via vcpkg feature viewer)" OFF)
+if(TYPESET_BUILD_VIEWER AND NOT TYPESET_BUILD_TOOLS)
+    message(FATAL_ERROR "TYPESET_BUILD_VIEWER needs TYPESET_BUILD_TOOLS=ON")
+endif()
 if(TYPESET_BUILD_TOOLS)
     list(APPEND VCPKG_MANIFEST_FEATURES "tools")
+endif()
+if(TYPESET_BUILD_VIEWER)
+    list(APPEND VCPKG_MANIFEST_FEATURES "viewer")
 endif()
 
 project(typeset VERSION 0.2.0 LANGUAGES C CXX)

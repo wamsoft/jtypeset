@@ -26,6 +26,15 @@
       "dependencies": [
         "md4c"
       ]
+    },
+    "viewer": {
+      "description": "Markdown viewer (tools/viewer, SDL3 window). Not needed for the library",
+      "dependencies": [
+        {
+          "name": "sdl3",
+          "default-features": false
+        }
+      ]
     }
   }
 }
