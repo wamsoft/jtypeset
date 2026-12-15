@@ -272,3 +272,50 @@ TEST_CASE("keepWithNext: carrying a heading keeps figure numbers consecutive") {
         CHECK(last[0] != last[2]);
     }
 }
+
+TEST_CASE("keepWithNext: heading + figure taller than the region does not create blank pages") {
+    // 段いっぱいに縮めた図＋キャプションは見出しと一緒には入らない。巻き戻しで見出しの PDF しおりが
+    // 残ると pageEmpty() が偽のままになり、見出しを送るたびに白紙のページが増えていた
+    Fixture fx;
+    if (!fx.ok()) { MESSAGE("fonts not found; skipping"); return; }
+    constexpr Pt kCaption = 8.0f;
+    for (WritingMode wm : {WritingMode::HorizontalTb, WritingMode::VerticalRl}) {
+        page::PageSequence seq;
+        seq.master.size = Size{220, 220};
+        seq.master.margin = page::Margins{20, 20, 20, 20};
+        seq.master.writingMode = wm;
+        for (int fill = 0; fill < 12; ++fill) {
+            CAPTURE(static_cast<int>(wm));
+            CAPTURE(fill);
+            block::Flow flow;
+            for (int i = 0; i < fill; ++i) {
+                flow.addParagraph(inl::Paragraph::plain(u"埋め草の段落。", fx.style(kFill)));
+            }
+            flow.addHeading(inl::Paragraph::plain(u"見出し", fx.style(kH1)), 1);
+            block::ImageBlock img;
+            std::vector<uint8_t> px(40 * 40 * 4, 200);
+            img.image = image::fromRgba(40, 40, px.data());
+            img.size = Size{400, 400};   // 段に合わせて縮む（段いっぱい）
+            img.caption = inl::Paragraph::plain(u"{fig}", fx.style(kCaption));
+            flow.addImage(img);
+            flow.addParagraph(inl::Paragraph::plain(u"後の段落。", fx.style(kFill)));
+
+            page::FlowLayouter layouter(fx.fonts);
+            const auto pages = layouter.layout(flow, seq);
+            CHECK(pages.size() <= 5);   // 埋め草 2 ページ＋見出し＋図＋後の段落。直す前は 1000 ページを超えた
+            int bookmarks = 0;
+            for (const page::Page& pg : pages) {
+                bool content = false;
+                for (const dl::Item& item : pg.dl.items) {
+                    if (std::holds_alternative<dl::Bookmark>(item)) ++bookmarks;
+                    const auto* run = std::get_if<dl::GlyphRun>(&item);
+                    if ((run && !run->glyphs.empty()) || std::holds_alternative<dl::ImageItem>(item)) {
+                        content = true;
+                    }
+                }
+                CHECK(content);   // 白紙のページが無い
+            }
+            CHECK(bookmarks == 1);   // 巻き戻した見出しのしおりが残らない
+        }
+    }
+}
