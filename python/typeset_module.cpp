@@ -913,23 +913,7 @@ Markdown → PDF は jtypeset.md（jtypeset-md コマンド）。)doc";
 #ifdef TYPESET_HAS_MERMAID
     m.attr("HAS_MERMAID") = true;
     m.def("mermaid_check",
-          [](const std::u16string& src) -> std::string {
-              namespace mm = handlers::mermaid;
-              const std::string kind = mm::diagramKind(src);
-              std::string err;
-              if (kind == "flowchart") {
-                  mm::Flowchart c;
-                  if (!mm::parseFlowchart(src, c, err)) return err;
-                  if (c.nodes.empty()) return "no nodes";
-                  return std::string();
-              }
-              if (kind == "sequence") {
-                  mm::SequenceDiagram d;
-                  if (!mm::parseSequence(src, d, err)) return err;
-                  return std::string();
-              }
-              return "unsupported diagram type";
-          },
+          [](const std::u16string& src) -> std::string { return handlers::checkMermaid(src); },
           py::arg("source"),
           "mermaid のソースを解析だけする。組めるなら空文字列、組めなければ理由（未対応の図の種類・構文エラー）");
 #else
