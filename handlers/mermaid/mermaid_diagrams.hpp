@@ -98,6 +98,56 @@ bool parseState(const std::u16string& src, StateDiagram& out, std::string& error
 /// 層状配置に渡す Flowchart にする（ノードの大きさは fixedSize に入れる。番号は StateNode / StateComposite と同じ）
 Flowchart stateToFlowchart(const StateDiagram& d, const MeasureFn& measure, float fontSize);
 
+//------------------------------------------------------------------------------
+// classDiagram（Flowchart に写して組む）
+//------------------------------------------------------------------------------
+
+/// 関係の端の印
+enum class RelEnd { None, Triangle, DiamondFilled, DiamondOpen, Arrow };
+
+struct ClassNode {
+    std::u16string id;
+    std::u16string label;                   ///< 表示名（ジェネリクス ~T~ は <T> にする）
+    std::vector<std::u16string> annotations; ///< <<interface>> など（« » なしの中身）
+    std::vector<std::u16string> attributes;
+    std::vector<std::u16string> methods;    ///< `(` を含むメンバー
+    int ns = -1;                            ///< namespace（ClassNamespace の番号）
+    std::vector<std::u16string> classes;
+    bool note = false;                      ///< note（箱ではなく注記として描く。label が本文）
+};
+
+struct ClassNamespace {
+    std::u16string id;
+};
+
+struct ClassRelation {
+    int from = 0, to = 0;                   ///< 左に書いた方が from（`A <|-- B` は A が from）
+    RelEnd endFrom = RelEnd::None, endTo = RelEnd::None;
+    bool dashed = false;                    ///< `..`
+    std::u16string label, cardFrom, cardTo; ///< ラベルと多重度（"1" / "*" など）
+};
+
+struct ClassDiagram {
+    FlowDir dir = FlowDir::TB;
+    std::vector<ClassNode> nodes;
+    std::vector<ClassNamespace> namespaces;
+    std::vector<ClassRelation> relations;
+    std::map<std::u16string, StyleProps> classDefs;
+    std::map<std::u16string, StyleProps> styles;    ///< style id …
+};
+
+bool parseClass(const std::u16string& src, ClassDiagram& out, std::string& error);
+
+/// 箱の区画（ノードの左上からの高さ）。描画とテストで使う
+struct ClassBoxMetrics {
+    float headerH = 0.0f, attrH = 0.0f, methodH = 0.0f;
+    Size size;
+};
+ClassBoxMetrics classBoxMetrics(const ClassNode& n, const MeasureFn& measure, const MeasureFn& measureBold, float fontSize);
+
+/// 層状配置に渡す Flowchart にする（番号は ClassNode / ClassNamespace と同じ）
+Flowchart classToFlowchart(const ClassDiagram& d, const MeasureFn& measure, const MeasureFn& measureBold, float fontSize);
+
 } // namespace typeset::handlers::mermaid
 
 #endif

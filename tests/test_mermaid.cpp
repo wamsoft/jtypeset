@@ -744,3 +744,91 @@ TEST_CASE("mermaid: stateDiagram") {
     CHECK(diagramKind(u"stateDiagram-v2\n") == "state");
 }
 
+
+TEST_CASE("mermaid: classDiagram") {
+    ClassDiagram d;
+    std::string err;
+    REQUIRE(parseClass(u"classDiagram\n"
+                       u"  class 動物 {\n"
+                       u"    <<abstract>>\n"
+                       u"    +String 名前\n"
+                       u"    +int 年齢$\n"
+                       u"    +鳴く()* void\n"
+                       u"  }\n"
+                       u"  動物 <|-- 犬\n"
+                       u"  動物 <|-- 猫\n"
+                       u"  犬 \"1\" *-- \"4\" 脚 : 持つ\n"
+                       u"  猫 o-- 首輪\n"
+                       u"  犬 ..> 骨 : 食べる\n"
+                       u"  インタフェース ..|> 実装\n"
+                       u"  A -- B\n"
+                       u"  C .. D\n"
+                       u"  <<interface>> インタフェース\n"
+                       u"  犬 : +走る() void\n"
+                       u"  class 箱~T~\n"
+                       u"  class E[\"表示名\"]\n"
+                       u"  namespace 道具 {\n"
+                       u"    class 首輪\n"
+                       u"    class 骨\n"
+                       u"  }\n"
+                       u"  note for 犬 \"よく吠える\"\n"
+                       u"  classDef hot fill:#f96\n"
+                       u"  cssClass \"猫\" hot\n",
+                       d, err));
+    auto node = [&](const char16_t* id) -> const ClassNode& {
+        for (const ClassNode& n : d.nodes)
+            if (!n.note && n.id == id) return n;
+        FAIL("no class");
+        return d.nodes[0];
+    };
+    const ClassNode& animal = node(u"動物");
+    REQUIRE(animal.annotations.size() == 1);
+    CHECK(animal.annotations[0] == u"abstract");
+    REQUIRE(animal.attributes.size() == 2);
+    CHECK(animal.attributes[1] == u"+int 年齢");
+    REQUIRE(animal.methods.size() == 1);
+    CHECK(animal.methods[0] == u"+鳴く() void");
+    CHECK(node(u"犬").methods.size() == 1);
+    CHECK(node(u"箱").label == u"箱<T>");
+    CHECK(node(u"E").label == u"表示名");
+    CHECK(node(u"インタフェース").annotations.size() == 1);
+    CHECK(node(u"首輪").ns == 0);
+    CHECK(node(u"猫").classes.size() == 1);
+    // 関係
+    auto rel = [&](const char16_t* a, const char16_t* b) -> const ClassRelation& {
+        for (const ClassRelation& r : d.relations)
+            if (d.nodes[r.from].id == a && d.nodes[r.to].id == b) return r;
+        FAIL("no relation");
+        return d.relations[0];
+    };
+    CHECK(rel(u"動物", u"犬").endFrom == RelEnd::Triangle);
+    CHECK(rel(u"動物", u"犬").endTo == RelEnd::None);
+    const ClassRelation& legs = rel(u"犬", u"脚");
+    CHECK(legs.endFrom == RelEnd::DiamondFilled);
+    CHECK(legs.cardFrom == u"1");
+    CHECK(legs.cardTo == u"4");
+    CHECK(legs.label == u"持つ");
+    CHECK(rel(u"猫", u"首輪").endFrom == RelEnd::DiamondOpen);
+    CHECK(rel(u"犬", u"骨").endTo == RelEnd::Arrow);
+    CHECK(rel(u"犬", u"骨").dashed);
+    CHECK(rel(u"インタフェース", u"実装").endTo == RelEnd::Triangle);
+    CHECK(rel(u"A", u"B").endTo == RelEnd::None);
+    CHECK_FALSE(rel(u"A", u"B").dashed);
+    CHECK(rel(u"C", u"D").dashed);
+
+    // 箱の区画と層状配置
+    const ClassBoxMetrics m = classBoxMetrics(animal, fixedMeasure, fixedMeasure, 10.0f);
+    CHECK(m.size.h == doctest::Approx(m.headerH + m.attrH + m.methodH));
+    CHECK(m.size.w >= 6.0f * 10 + 16.0f);   // 「+鳴く() void」が収まる幅
+    const Flowchart f = classToFlowchart(d, fixedMeasure, fixedMeasure, 10.0f);
+    REQUIRE(f.clusters.size() == 1);
+    const FlowLayout lay = layoutFlowchart(f, fixedMeasure, FlowLayoutOptions{10.0f});
+    checkFlowLayout(f, lay);
+    checkClusters(f, lay);
+    // 親が上（動物 <|-- 犬）
+    CHECK(lay.nodes[0].box.bottom() < lay.nodes[1].box.y);
+
+    ClassDiagram bad;
+    CHECK_FALSE(parseClass(u"classDiagram\nclass A {\n+x\n", bad, err));
+    CHECK(diagramKind(u"classDiagram\n") == "class");
+}
