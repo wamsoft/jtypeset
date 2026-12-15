@@ -19,5 +19,13 @@
     "stb",
     "doctest",
     "tinyxml2"
-  ]
+  ],
+  "features": {
+    "tools": {
+      "description": "Command-line tools and viewer (Markdown parser md4c)",
+      "dependencies": [
+        "md4c"
+      ]
+    }
+  }
 }

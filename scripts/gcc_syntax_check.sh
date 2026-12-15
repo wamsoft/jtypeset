@@ -6,9 +6,9 @@ set -u
 cd "$(dirname "$0")/.."
 VCPKG_INC=${VCPKG_INC:-build/x64-windows/vcpkg_installed/x64-windows-static/include}
 GLYPHWARE=${GLYPHWARE:-/mnt/d/work/kirikiri/glyphware}
-INC="-I include -I src -I $VCPKG_INC -I $VCPKG_INC/harfbuzz -I $GLYPHWARE/include -I $GLYPHWARE/src"
+INC="-I include -I src -I tools/md -I handlers/mermaid -I $VCPKG_INC -I $VCPKG_INC/harfbuzz -I $GLYPHWARE/include -I $GLYPHWARE/src"
 status=0
-for f in $(find src tests samples -name "*.cpp" | sort); do
+for f in $(find src tests samples tools -name "*.cpp" | sort); do
     out=$(g++ -std=c++17 -fsyntax-only -Wall -Wno-unknown-pragmas $INC "$f" 2>&1 | grep -E "error|warning: unused" | head -8)
     if [ -n "$out" ]; then
         echo "== $f"

@@ -3,6 +3,9 @@
 `jtypeset-md` は Markdown を typeset で組版して PDF にします。見出しの採番・目次・索引・脚注・表・図・数式・ルビなど、
 レポートや小説に必要な要素を Markdown の記法（と少しの拡張）で書けます。
 
+C++ 版の `md2pdf`（`tools/md2pdf/`、CMake の `TYPESET_BUILD_TOOLS`）も同じ記法・front matter・オプションを受けます。
+Python を入れずに使えます。違いは §8 にまとめました。
+
 ## 1. インストール
 
 ```bash
@@ -333,3 +336,27 @@ pages = conv.layout()
 | 表の列が狭い／広い | 列数が 3 以上なら版面いっぱいに広がる。セルの内容の自然幅で配分されるので、長い語を分けるか列を減らす |
 | 版面を確認したい | `--guides` で版面と段の枠を描く |
 | 図がページの先頭に送られる | 図＋キャプションが残りに入らないと次の段へ移る。図を小さくするか位置を変える |
+
+## 8. C++ 版（md2pdf）
+
+`md2pdf` は `jtypeset-md` と同じ変換を C++ だけで行うコマンドです。Markdown の解析は md4c、変換は `tools/md/`
+（`typeset_md`。ビューワーと共有する）。オプションは §3 と同じで、加えて次を受けます。
+
+| オプション | 内容 |
+|---|---|
+| `--set KEY=VALUE`（複数可） | front matter と同じキーを 1 つ上書きする（`--set links=inline`、`--set margin={top: 15}`） |
+| `--timings` | 変換・組版・PDF・PNG の時間を出す |
+
+```bash
+./build/x64-windows/tools/md2pdf/Release/md2pdf.exe report.md -o report.pdf --png 90
+```
+
+Python 版との違い:
+
+- コードブロックの色付け（Pygments）は無く、単色で組みます（`highlight` は効きません）
+- 数式のハンドラは `microtex`（MicroTeX 入りのビルド）・`command`・`none`。`mathtext`（matplotlib）はありません
+- `$5 and $10` のように閉じの `$` の直前が空白のときは数式にしません（md4c の規則。Python 版は数式にします）
+- front matter の YAML は部分集合（mapping・列・flow・引用符・`|` `>`）。アンカーやタグは読めません
+
+それ以外は同じ Flow を作ります（サンプルの Markdown と 34 万字の文書で、全ページの PNG が Python 版と画素単位で一致）。
+

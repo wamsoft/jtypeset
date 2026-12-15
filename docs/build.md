@@ -42,6 +42,7 @@ cmake --build build/x64-windows --config Release
 | `TYPESET_BUILD_PYTHON` | OFF | pybind11 モジュール `jtypeset._jtypeset`。`python/<Config>/jtypeset/` にパッケージがまとまる |
 | `TYPESET_HANDLER_MERMAID` | ON | mermaid（flowchart / sequenceDiagram）ハンドラとサンプル。追加の依存なし。Python 拡張にもリンクされる |
 | `TYPESET_HANDLER_MICROTEX` | ON | MicroTeX（LaTeX 数式）ハンドラとサンプル。MicroTeX は FetchContent、tinyxml2 は vcpkg。Python 拡張にもリンクされ、数式フォント（res、2MB）がパッケージに同梱される |
+| `TYPESET_BUILD_TOOLS` | ON（トップレベルのとき） | `tools/` の Markdown 変換器（`typeset_md`）と `md2pdf`。md4c が要るので vcpkg の feature `tools` を自動で足す。wheel のビルドでは OFF |
 | `GLYPHWARE_DIR` | 空 | glyphware のローカルツリー。空なら FetchContent |
 
 ## Python パッケージ（jtypeset）
