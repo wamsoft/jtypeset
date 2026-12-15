@@ -205,7 +205,8 @@ flowchart TD
 
 - `flowchart` / `graph`（向き TB / TD / BT / LR / RL）。ノードの形 `[]` `()` `([])` `[[]]` `[()]` `(())` `{}` `{{}}` `[//]` `>]` など、
   線 `-->` `---` `-.->` `==>` `~~~` `--o` `--x` `<-->`、線のラベル（`-->|文字|` / `-- 文字 -->`）、`A & B --> C`。
-  `subgraph` は枠を描かずに中のノードを並べ、`classDef` / `style` / `click` は無視します
+  `subgraph id [見出し]` 〜 `end` は枠で囲みます（入れ子可）。subgraph の id を線の端に書く（`A --> sub1`）と、線は枠で止まります。
+  subgraph の中の `direction`、`classDef` / `style` / `click` は無視します
 - `sequenceDiagram`。`participant` / `actor`（`as` で別名）、メッセージ（`->>` `-->>` `-x` `-)` など）、`+` / `-` と
   `activate` / `deactivate`、`Note left of` / `right of` / `over`、`loop` / `alt` / `else` / `opt` / `par` / `critical` / `break`、`autonumber`
 

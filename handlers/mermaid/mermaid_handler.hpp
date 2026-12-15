@@ -15,10 +15,10 @@
  * 文字は GlyphRun で返すので、PDF でも字として埋め込まれる（検索・サブセット化の対象）。
  * mermaid.js と画素単位で一致させることは目標にしない。
  *
- * 対応（段 1）:
+ * 対応:
  *  - flowchart / graph（TB / TD / BT / LR / RL）。ノード形: [] () ([]) [[]] [()] (()) ((())) {} {{}} [//] [\\] [/\] [\/] >]
  *    線: --> --- -.-> -.- ==> === ~~~ --o --x <-->、長さ（--->）、ラベル（-->|t| / -- t -->）、A & B --> C、連鎖
- *    subgraph は枠を描かず中のノードを平らに組む。classDef / style / click は読み飛ばす
+ *    subgraph（入れ子可）は枠で囲む。classDef / style / click は読み飛ばす
  *  - sequenceDiagram: participant / actor（as 別名）、メッセージ（-> --> ->> -->> -x --x -) --) <<->>）、
  *    +/- と activate / deactivate、Note left of / right of / over、loop / alt / else / opt / par / and /
  *    critical / break / rect、autonumber

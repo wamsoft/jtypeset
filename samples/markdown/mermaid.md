@@ -32,6 +32,29 @@ graph LR
     draw <--> out[\PDF / SVG / PNG\]
 ```
 
+`subgraph` は枠で囲む（入れ子もできる）。subgraph の id を線の端に書くと、線は枠で止まる。
+
+```mermaid
+flowchart LR
+    md[Markdown] --> parse
+    subgraph core [jtypeset]
+        parse[解析] --> layout[組版]
+        subgraph mm [mermaid ハンドラ]
+            mp[[解析]] --> ml{{層状配置}} --> draw[描く]
+        end
+        layout --> mp
+        draw --> dl[(表示リスト)]
+        layout --> dl
+    end
+    subgraph out [出力]
+        pdf[PDF]
+        svg[SVG]
+        png[PNG]
+    end
+    dl --> pdf & svg & png
+    core -.->|同じ絵| out
+```
+
 # sequenceDiagram
 
 ```mermaid
