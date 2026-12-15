@@ -2,7 +2,7 @@
  * mermaid_parse.cpp — mermaid の flowchart / sequenceDiagram のサブセットを解析する
  *
  * 字句解析器を別に持たず、文（行または `;` 区切り）ごとにカーソルで読む。対応しない文
- * （classDef / style / click / subgraph の枠など）は読み飛ばす。
+ * （classDef / style / click など）は読み飛ばす。subgraph は入れ子の枠（FlowCluster）にする。
  */
 
 #include "mermaid_model.hpp"
@@ -148,7 +148,8 @@ std::vector<std::u16string> splitStatements(const std::u16string& line) {
 
 class FlowParser {
 public:
-    FlowParser(Flowchart& chart, const std::u16string& s) : chart_(chart), s_(s) {}
+    /// cluster: 今いる subgraph（-1 = 最上位）。その中で初めて触れたノードはそこに属する
+    FlowParser(Flowchart& chart, const std::u16string& s, int cluster) : chart_(chart), s_(s), cluster_(cluster) {}
 
     bool parseStatement(std::string& err) {
         std::vector<int> group;
@@ -294,7 +295,10 @@ private:
                 if (hasShape) {
                     chart_.nodes[k].shape = shape;
                     chart_.nodes[k].label = label;
+                    chart_.nodes[k].shaped = true;
                 }
+                // 最上位で先に出たノードも、subgraph の中で触れればそこへ移る（mermaid と同じ）
+                if (chart_.nodes[k].cluster < 0) chart_.nodes[k].cluster = cluster_;
                 idx = static_cast<int>(k);
                 return true;
             }
@@ -303,6 +307,8 @@ private:
         n.id = id;
         n.label = hasShape ? label : decodeEntities(id);
         n.shape = shape;
+        n.shaped = hasShape;
+        n.cluster = cluster_;
         chart_.nodes.push_back(std::move(n));
         idx = static_cast<int>(chart_.nodes.size()) - 1;
         return true;
@@ -409,6 +415,7 @@ private:
 
     Flowchart& chart_;
     const std::u16string& s_;
+    int cluster_ = -1;
     size_t i_ = 0;
 };
 
@@ -454,9 +461,56 @@ std::string diagramKind(const std::u16string& src) {
     return std::string();
 }
 
+namespace {
+
+/// c が anc の子孫（または同じ）か
+bool inCluster(const Flowchart& f, int c, int anc) {
+    for (; c >= 0; c = f.clusters[c].parent)
+        if (c == anc) return true;
+    return false;
+}
+
+/**
+ * subgraph の id を指す線（`A --> sub1`）を subgraph への線にする。id だけで参照されたノード（形を書いていない）が
+ * subgraph と同じ id なら、そのノードを消し、線の端を subgraph の代表のノード（中の最初のノード）に付け替える
+ */
+void resolveClusterEdges(Flowchart& f) {
+    for (int c = 0; c < static_cast<int>(f.clusters.size()); ++c) {
+        int victim = -1;
+        for (int n = 0; n < static_cast<int>(f.nodes.size()); ++n)
+            if (f.nodes[n].id == f.clusters[c].id && !f.nodes[n].shaped) { victim = n; break; }
+        if (victim < 0) continue;
+        int rep = -1;
+        for (int n = 0; n < static_cast<int>(f.nodes.size()); ++n)
+            if (n != victim && f.nodes[n].cluster >= 0 && inCluster(f, f.nodes[n].cluster, c)) { rep = n; break; }
+        if (rep < 0) continue;      // 中身の無い subgraph: ノードのまま残す
+        for (FlowEdge& e : f.edges) {
+            if (e.from == victim) { e.from = rep; e.fromCluster = c; }
+            if (e.to == victim) { e.to = rep; e.toCluster = c; }
+        }
+        f.nodes.erase(f.nodes.begin() + victim);
+        for (FlowEdge& e : f.edges) {
+            if (e.from > victim) --e.from;
+            if (e.to > victim) --e.to;
+        }
+    }
+    // 自分の中のノードとの線（subgraph → 中のノード）は意味を持たないので落とす
+    f.edges.erase(std::remove_if(f.edges.begin(), f.edges.end(),
+                                 [&](const FlowEdge& e) {
+                                     return (e.fromCluster >= 0 && f.nodes[e.to].cluster >= 0 &&
+                                             inCluster(f, f.nodes[e.to].cluster, e.fromCluster)) ||
+                                            (e.toCluster >= 0 && f.nodes[e.from].cluster >= 0 &&
+                                             inCluster(f, f.nodes[e.from].cluster, e.toCluster));
+                                 }),
+                  f.edges.end());
+}
+
+} // namespace
+
 bool parseFlowchart(const std::u16string& src, Flowchart& out, std::string& error) {
     out = Flowchart{};
     bool header = false;
+    std::vector<int> clusterStack;
     const std::vector<std::u16string> lines = splitRawLines(src);
     for (size_t ln = 0; ln < lines.size(); ++ln) {
         std::u16string line = trim(lines[ln]);
@@ -480,11 +534,37 @@ bool parseFlowchart(const std::u16string& src, Flowchart& out, std::string& erro
                 continue;
             }
             const std::u16string w = firstWord(st);
-            if (w == u"subgraph" || w == u"end" || w == u"direction" || w == u"classdef" || w == u"class" ||
+            if (w == u"subgraph") {
+                // subgraph id / subgraph id[見出し] / subgraph 見出し（空白を含む）
+                FlowCluster c;
+                const std::u16string rest = restAfterWord(st);
+                const size_t br = rest.find(u'[');
+                if (br != std::u16string::npos && !rest.empty() && rest.back() == u']') {
+                    c.id = trim(rest.substr(0, br));
+                    c.label = cleanLabel(rest.substr(br + 1, rest.size() - br - 2));
+                } else {
+                    c.id = trim(rest);
+                    c.label = cleanLabel(rest);
+                }
+                if (c.id.empty()) c.id = u"subgraph" + std::u16string(1, static_cast<char16_t>(u'0' + out.clusters.size() % 10));
+                c.parent = clusterStack.empty() ? -1 : clusterStack.back();
+                out.clusters.push_back(c);
+                clusterStack.push_back(static_cast<int>(out.clusters.size()) - 1);
+                continue;
+            }
+            if (w == u"end") {
+                if (clusterStack.empty()) {
+                    error = lineError(ln, "unmatched end");
+                    return false;
+                }
+                clusterStack.pop_back();
+                continue;
+            }
+            if (w == u"direction" || w == u"classdef" || w == u"class" ||
                 w == u"style" || w == u"linkstyle" || w == u"click" || w == u"acctitle" || w == u"accdescr" ||
                 w == u"accTitle:" || w.compare(0, 8, u"acctitle") == 0 || w.compare(0, 8, u"accdescr") == 0)
-                continue;   // 段 1 では枠・装飾を描かない（中のノードは平らに組む）
-            FlowParser p(out, st);
+                continue;   // 装飾と subgraph 内の向きは読み飛ばす
+            FlowParser p(out, st, clusterStack.empty() ? -1 : clusterStack.back());
             std::string err;
             if (!p.parseStatement(err)) {
                 error = lineError(ln, err + " in \"" + text::utf16ToUtf8(st) + "\"");
@@ -496,6 +576,7 @@ bool parseFlowchart(const std::u16string& src, Flowchart& out, std::string& erro
         error = "empty diagram";
         return false;
     }
+    resolveClusterEdges(out);
     return true;
 }
 

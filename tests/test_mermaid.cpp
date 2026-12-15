@@ -54,6 +54,49 @@ float distToOutline(NodeShape shape, const Rect& box, Point p) {
 
 Point center(const Rect& r) { return Point{r.x + r.w * 0.5f, r.y + r.h * 0.5f}; }
 
+float distToRect(const Rect& r, Point p) {
+    const Point a{r.x, r.y}, b{r.right(), r.y}, c{r.right(), r.bottom()}, d{r.x, r.bottom()};
+    return std::min({distToSegment(p, a, b), distToSegment(p, b, c), distToSegment(p, c, d), distToSegment(p, d, a)});
+}
+
+bool contains(const Rect& outer, const Rect& inner, float eps = 0.01f) {
+    return inner.x >= outer.x - eps && inner.y >= outer.y - eps && inner.right() <= outer.right() + eps &&
+           inner.bottom() <= outer.bottom() + eps;
+}
+
+/// node / cluster k が cluster anc の中か
+bool inside(const Flowchart& c, int k, int anc) {
+    for (; k >= 0; k = c.clusters[k].parent)
+        if (k == anc) return true;
+    return false;
+}
+
+/// subgraph の枠の検算: 中のノード・子の枠・見出しは枠の中、外のノードと兄弟の枠は重ならない
+void checkClusters(const Flowchart& c, const FlowLayout& lay) {
+    REQUIRE(lay.clusters.size() == c.clusters.size());
+    for (size_t k = 0; k < c.clusters.size(); ++k) {
+        const PlacedCluster& pc = lay.clusters[k];
+        if (pc.empty) continue;
+        INFO("cluster " << k);
+        CHECK(contains(pc.box, pc.labelBox));
+        for (size_t i = 0; i < c.nodes.size(); ++i) {
+            INFO("node " << i);
+            if (inside(c, c.nodes[i].cluster, static_cast<int>(k))) {
+                CHECK(contains(pc.box, lay.nodes[i].box));
+                CHECK_FALSE(overlaps(pc.labelBox, lay.nodes[i].box));
+            } else {
+                CHECK_FALSE(overlaps(pc.box, lay.nodes[i].box));
+            }
+        }
+        for (size_t j = 0; j < c.clusters.size(); ++j) {
+            if (j == k || lay.clusters[j].empty) continue;
+            INFO("vs cluster " << j);
+            if (inside(c, static_cast<int>(j), static_cast<int>(k))) CHECK(contains(pc.box, lay.clusters[j].box));
+            else if (!inside(c, static_cast<int>(k), static_cast<int>(j))) CHECK_FALSE(overlaps(pc.box, lay.clusters[j].box));
+        }
+    }
+}
+
 /// レイアウトの共通の検算
 void checkFlowLayout(const Flowchart& c, const FlowLayout& lay) {
     REQUIRE(lay.nodes.size() == c.nodes.size());
@@ -69,9 +112,15 @@ void checkFlowLayout(const Flowchart& c, const FlowLayout& lay) {
         const FlowEdge& ed = c.edges[e];
         REQUIRE(pe.points.size() >= 2);
         INFO("edge " << e);
-        // 線の端がノードの枠に乗る
-        CHECK(distToOutline(c.nodes[ed.from].shape, lay.nodes[ed.from].box, pe.points.front()) < 0.05f);
-        CHECK(distToOutline(c.nodes[ed.to].shape, lay.nodes[ed.to].box, pe.points.back()) < 0.05f);
+        // 線の端がノードの枠に乗る（subgraph への線は subgraph の枠に）
+        if (ed.fromCluster >= 0)
+            CHECK(distToRect(lay.clusters[ed.fromCluster].box, pe.points.front()) < 0.05f);
+        else
+            CHECK(distToOutline(c.nodes[ed.from].shape, lay.nodes[ed.from].box, pe.points.front()) < 0.05f);
+        if (ed.toCluster >= 0)
+            CHECK(distToRect(lay.clusters[ed.toCluster].box, pe.points.back()) < 0.05f);
+        else
+            CHECK(distToOutline(c.nodes[ed.to].shape, lay.nodes[ed.to].box, pe.points.back()) < 0.05f);
         // ラベルはどのノードにも重ならない
         if (pe.hasLabel)
             for (const PlacedNode& n : lay.nodes) CHECK_FALSE(overlaps(pe.labelBox, n.box));
@@ -351,4 +400,100 @@ TEST_CASE("mermaid: ハンドラで描く（フォントがあれば）") {
     const auto pages = layouter.layout(flow, seq, o);
     REQUIRE(pages.size() == 1);
     CHECK(reg.errors().empty());
+}
+
+TEST_CASE("mermaid: subgraph の解析") {
+    Flowchart c;
+    std::string err;
+    REQUIRE(parseFlowchart(u"flowchart TB\n"
+                           u"  X --> A\n"
+                           u"  subgraph one [第一段]\n"
+                           u"    A[入口] --> B\n"
+                           u"    subgraph inner[\"内側 \\[2\\]\"]\n"
+                           u"      C --> D\n"
+                           u"    end\n"
+                           u"  end\n"
+                           u"  subgraph 空白を含む見出し\n"
+                           u"    E\n"
+                           u"  end\n"
+                           u"  one --> two\n"
+                           u"  subgraph two\n"
+                           u"    F --> G\n"
+                           u"  end\n"
+                           u"  B --> one\n",
+                           c, err));
+    REQUIRE(c.clusters.size() == 4);
+    CHECK(c.clusters[0].id == u"one");
+    CHECK(c.clusters[0].label == u"第一段");
+    CHECK(c.clusters[1].parent == 0);
+    CHECK(c.clusters[2].label == u"空白を含む見出し");
+    CHECK(c.clusters[3].id == u"two");
+    // X は最上位、A は最上位で先に出たが subgraph の中で触れたので one に移る
+    auto node = [&](const char16_t* id) {
+        for (size_t i = 0; i < c.nodes.size(); ++i)
+            if (c.nodes[i].id == id) return static_cast<int>(i);
+        return -1;
+    };
+    CHECK(c.nodes[node(u"X")].cluster == -1);
+    CHECK(c.nodes[node(u"A")].cluster == 0);
+    CHECK(c.nodes[node(u"C")].cluster == 1);
+    CHECK(c.nodes[node(u"E")].cluster == 2);
+    // one --> two は subgraph どうしの線。one / two という名のノードは残らない
+    CHECK(node(u"one") < 0);
+    CHECK(node(u"two") < 0);
+    bool found = false;
+    for (const FlowEdge& e : c.edges)
+        if (e.fromCluster == 0 && e.toCluster == 3) found = true;
+    CHECK(found);
+    // B --> one は自分の subgraph への線なので落とす
+    for (const FlowEdge& e : c.edges) CHECK_FALSE((e.from == node(u"B") && e.toCluster == 0));
+
+    Flowchart bad;
+    CHECK_FALSE(parseFlowchart(u"graph TD\nA --> B\nend\n", bad, err));
+}
+
+TEST_CASE("mermaid: subgraph の層状配置（4 方向）") {
+    const char16_t* body = u"  start([開始]) --> a1\n"
+                           u"  subgraph s1 [前処理]\n"
+                           u"    a1[読む] --> a2[解析する]\n"
+                           u"    subgraph s1x [内側]\n"
+                           u"      a2 --> a3{判定}\n"
+                           u"    end\n"
+                           u"  end\n"
+                           u"  subgraph s2 [後処理]\n"
+                           u"    b1[整える] --> b2[(保存)]\n"
+                           u"  end\n"
+                           u"  a3 -->|OK| b1\n"
+                           u"  a3 -->|NG| x[捨てる]\n"
+                           u"  s2 --> fin((終了))\n"
+                           u"  start --> b2\n";
+    for (const char16_t* head : {u"flowchart TB\n", u"flowchart LR\n", u"flowchart BT\n", u"flowchart RL\n"}) {
+        INFO("head " << (head[10] == u'T' ? "TB" : head[10] == u'L' ? "LR" : head[10] == u'B' ? "BT" : "RL"));
+        Flowchart c;
+        std::string err;
+        REQUIRE(parseFlowchart(std::u16string(head) + body, c, err));
+        REQUIRE(c.clusters.size() == 3);
+        const FlowLayout lay = layoutFlowchart(c, fixedMeasure, FlowLayoutOptions{10.0f});
+        checkFlowLayout(c, lay);
+        checkClusters(c, lay);
+        for (const PlacedCluster& pc : lay.clusters) CHECK_FALSE(pc.empty);
+    }
+}
+
+TEST_CASE("mermaid: subgraph をハンドラで描く（フォントがあれば）") {
+    font::FontSet fonts;
+    if (!fonts.loadFile("data/NotoSansJP-Regular.otf", "sans-ja")) {
+        MESSAGE("font not found; skipped");
+        return;
+    }
+    handlers::MermaidOptions mo;
+    mo.family = {"sans-ja"};
+    const obj::ObjectResult r = handlers::renderMermaid(
+        fonts, u"graph TD\nsubgraph g[グループ]\nA --> B\nend\nB --> C\n", 10.0f, mo);
+    REQUIRE(r.ok());
+    int fills = 0;
+    for (const dl::Item& it : r.items)
+        if (const auto* p = std::get_if<dl::PathItem>(&it))
+            if (p->fill) ++fills;
+    CHECK(fills >= 4);   // 枠 + ノード 3 つ
 }

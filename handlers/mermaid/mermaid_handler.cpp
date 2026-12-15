@@ -26,6 +26,7 @@ namespace {
 struct Theme {
     Color nodeFill, nodeStroke, text, edge, labelBg;
     Color noteFill, noteStroke, lifeline, activationFill, activationStroke, frameStroke, frameFill;
+    Color clusterFill, clusterStroke;
 };
 
 Color hex(uint32_t rgb, uint8_t a = 255) {
@@ -42,6 +43,8 @@ Theme makeTheme(const std::string& name) {
         t.labelBg = hex(0xFFFFFF);
         t.frameStroke = hex(0x999999);
         t.frameFill = hex(0xEEEEEE);
+        t.clusterFill = hex(0xF7F7F7);
+        t.clusterStroke = hex(0xBBBBBB);
     } else {
         t.nodeFill = hex(0xECECFF);
         t.nodeStroke = hex(0x9370DB);
@@ -50,6 +53,8 @@ Theme makeTheme(const std::string& name) {
         t.labelBg = hex(0xE8E8E8);
         t.frameStroke = hex(0x9370DB);
         t.frameFill = hex(0xECECFF);
+        t.clusterFill = hex(0xFFFFDE);
+        t.clusterStroke = hex(0xAAAA33);
     }
     t.noteFill = hex(0xFFF5AD);
     t.noteStroke = hex(0xAAAA33);
@@ -368,6 +373,17 @@ obj::ObjectResult renderFlowchart(Canvas& cv, const Flowchart& chart, const Them
     const FlowLayout lay = layoutFlowchart(chart, [&](const std::u16string& s) { return cv.measure(s); }, lo);
     const float lw = std::max(0.5f, fs * 0.08f);
 
+    // subgraph の枠（親から先に描くので、子は親の上に重なる）
+    for (size_t c = 0; c < chart.clusters.size(); ++c) {
+        const PlacedCluster& pc = lay.clusters[c];
+        if (pc.empty) continue;
+        Path p;
+        p.addRect(pc.box);
+        cv.fillStroke(p, th.clusterFill, th.clusterStroke, lw);
+        if (!chart.clusters[c].label.empty())
+            cv.text(chart.clusters[c].label,
+                    Point{pc.labelBox.x + pc.labelBox.w * 0.5f, pc.labelBox.y + pc.labelBox.h * 0.5f}, th.text);
+    }
     for (size_t i = 0; i < chart.nodes.size(); ++i) drawNode(cv, chart.nodes[i], lay.nodes[i], th, lw, fs);
 
     const float headSize = fs * 0.7f;

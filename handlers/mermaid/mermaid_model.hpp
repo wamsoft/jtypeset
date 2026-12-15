@@ -52,6 +52,15 @@ struct FlowNode {
     std::u16string id;
     std::u16string label;   ///< 無ければ id
     NodeShape shape = NodeShape::Rect;
+    bool shaped = false;    ///< 形・ラベルを書いて定義した（id だけの参照でない）
+    int cluster = -1;       ///< 直接属する subgraph（FlowCluster の番号。-1 = 最上位）
+};
+
+/// subgraph（入れ子可）
+struct FlowCluster {
+    std::u16string id;
+    std::u16string label;
+    int parent = -1;        ///< 親の subgraph（-1 = 最上位）
 };
 
 struct FlowEdge {
@@ -61,12 +70,16 @@ struct FlowEdge {
     EdgeHead headEnd = EdgeHead::Arrow;
     int length = 1;         ///< 線の長さ（`--->` で 2。層の最小差）
     std::u16string label;
+    /// subgraph への線（`A --> sub1`）。そのときの from / to は層割り当てに使う代表のノード（subgraph の最初のノード）で、
+    /// 線は subgraph の枠で切る
+    int fromCluster = -1, toCluster = -1;
 };
 
 struct Flowchart {
     FlowDir dir = FlowDir::TB;
     std::vector<FlowNode> nodes;
     std::vector<FlowEdge> edges;
+    std::vector<FlowCluster> clusters;
 };
 
 /// flowchart / graph を解析する。失敗なら false と error（行番号つき）
@@ -79,6 +92,7 @@ struct FlowLayoutOptions {
     Pt edgeSep = 0.0f;      ///< 線（ダミー）どうし・線とノードの間（0 なら fontSize × 0.8）
     Pt padX = 0.0f;         ///< ノードの文字の左右の余白（0 なら fontSize）
     Pt padY = 0.0f;         ///< 同 上下（0 なら fontSize × 0.6）
+    Pt clusterPad = 0.0f;   ///< subgraph の枠と中身の間（0 なら fontSize × 0.8）
     int crossingIterations = 24;
 };
 
@@ -98,9 +112,16 @@ struct PlacedEdge {
     bool reversed = false;  ///< 閉路除去で向きを反転して組んだ
 };
 
+struct PlacedCluster {
+    Rect box;               ///< 枠（中身と見出しを含む）。中身の無い subgraph は大きさ 0
+    Rect labelBox;          ///< 見出しの箱（枠の中）
+    bool empty = true;
+};
+
 struct FlowLayout {
     std::vector<PlacedNode> nodes;
     std::vector<PlacedEdge> edges;
+    std::vector<PlacedCluster> clusters;
     Size size;              ///< 図全体（ラベル・線を含む外接。左上は 0,0）
     int crossings = 0;      ///< 交差削減後の交差数（レイアウト空間）
 };

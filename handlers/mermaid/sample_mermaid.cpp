@@ -1,7 +1,7 @@
 /**
  * sample_mermaid — mermaid ハンドラで flowchart と sequenceDiagram を別行立てで差し込む
  *
- * 出力: output_mermaid_p1.png / output_mermaid.pdf / output_mermaid_p1.svg
+ * 出力: output_mermaid_p*.png / output_mermaid.pdf / output_mermaid_p1.svg
  */
 
 #include <cstdio>
@@ -65,6 +65,27 @@ int main() {
                    u"    layout --o cache>キャッシュ]\n"
                    u"    draw --x err[失敗]\n"
                    u"    draw <--> out[\\PDF / SVG / PNG\\]\n",
+                   body, {}, false, bs);
+
+    flow.addObject("mermaid",
+                   u"flowchart TB\n"
+                   u"    md[Markdown] --> parse\n"
+                   u"    subgraph core [jtypeset]\n"
+                   u"        parse[解析] --> layout[組版]\n"
+                   u"        subgraph mm [mermaid ハンドラ]\n"
+                   u"            mp[[解析]] --> ml{{層状配置}} --> md2[描く]\n"
+                   u"        end\n"
+                   u"        layout --> mp\n"
+                   u"        md2 --> dl[(表示リスト)]\n"
+                   u"        layout --> dl\n"
+                   u"    end\n"
+                   u"    subgraph out [出力]\n"
+                   u"        pdf[PDF]\n"
+                   u"        svg[SVG]\n"
+                   u"        png[PNG]\n"
+                   u"    end\n"
+                   u"    dl --> pdf & svg & png\n"
+                   u"    core -.->|同じ絵| out\n",
                    body, {}, false, bs);
 
     flow.addObject("mermaid",
