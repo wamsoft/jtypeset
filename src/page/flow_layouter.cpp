@@ -1255,13 +1255,6 @@ void Flower::placeImage(const block::ImageBlock& img) {
     const bool vertical = isVertical(wm());
     auto inlineExtent = [&]() { return vertical ? h : w; };
     auto blockExtent = [&]() { return vertical ? w : h; };
-    {
-        const Region& reg = region();
-        const float s = std::min(1.0f, std::min(reg.lineLength() / std::max(1.0f, inlineExtent()),
-                                                reg.blockExtent() / std::max(1.0f, blockExtent())));
-        if (s < 1.0f) { w *= s; h *= s; }
-    }
-
     // 図番号
     std::optional<inl::Paragraph> caption;
     std::u16string number;
@@ -1273,8 +1266,30 @@ void Flower::placeImage(const block::ImageBlock& img) {
         caption = substitute(*img.caption, f);
     }
 
+    // 段に収まるよう縮める。ブロック方向はキャプションと、この段に保留中の見出し（keepWithNext で
+    // 一緒に送る分）を除いた長さに収める。キャプションの行数は図の幅で変わるので数回詰める
+    auto measureCaption = [&]() {
+        return caption ? img.captionGap + measureParagraph(*caption, inlineExtent()) : 0.0f;
+    };
     Pt captionExtent = 0.0f;
-    if (caption) captionExtent = img.captionGap + measureParagraph(*caption, inlineExtent());
+    {
+        const Region& reg = region();
+        Pt heading = 0.0f;
+        if (pending_ && pending_->blk && pending_->regionIndex == regionIndex_) {
+            heading = std::max(0.0f, reg.used - pending_->usedBefore);
+            if (heading > reg.blockExtent() * 0.5f) heading = 0.0f;   // 見出しが段の半分を超えるなら諦めて分ける
+        }
+        for (int iter = 0; iter < 4; ++iter) {
+            captionExtent = measureCaption();
+            const Pt room = std::max(reg.blockExtent() * 0.25f, reg.blockExtent() - captionExtent - heading);
+            const float s = std::min(1.0f, std::min(reg.lineLength() / std::max(1.0f, inlineExtent()),
+                                                    room / std::max(1.0f, blockExtent())));
+            if (s >= 1.0f - 1.0e-4f) break;
+            w *= s;
+            h *= s;
+        }
+        captionExtent = measureCaption();
+    }
     const Pt total = blockExtent() + captionExtent;
 
     advanceForBlock(total, img.block.spaceBefore);
