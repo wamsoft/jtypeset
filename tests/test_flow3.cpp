@@ -985,3 +985,62 @@ TEST_CASE("FlowLayouter: per-page footnote numbering restarts, also for a paragr
     CHECK(marker1 == 1);
     CHECK(marker4 == 0);
 }
+
+TEST_CASE("FlowLayouter: fullWidth table spreads by natural width, not by end-aligned slack") {
+    Fixture fx;
+    if (!fx.ok()) { MESSAGE("fonts not found; skipping"); return; }
+
+    page::PageSequence seq;
+    seq.master.size = Size{500, 300};
+    seq.master.margin = page::Margins{40, 40, 40, 40};
+    seq.master.writingMode = WritingMode::HorizontalTb;
+
+    // Markdown の |:--|--:|:--|:--| に当たる表。2 列目だけ行末揃え
+    auto cell = [&](const char16_t* s, Align align) {
+        block::TableCell c;
+        inl::Paragraph p = inl::Paragraph::plain(s, fx.style(9.0f));
+        p.style.align = align;
+        p.style.firstLineIndent = 0.0f;
+        c.paras.push_back(p);
+        return c;
+    };
+    block::TableBlock t;
+    t.fullWidth = true;
+    block::TableRow head;
+    head.header = true;
+    head.cells = {cell(u"項目", Align::Start), cell(u"値", Align::End), cell(u"説明", Align::Start),
+                  cell(u"備考", Align::Start)};
+    block::TableRow row;
+    row.cells = {cell(u"項目零", Align::Start), cell(u"6819", Align::End),
+                 cell(u"約物のアキは表に従う", Align::Start), cell(u"—", Align::Start)};
+    t.rows = {head, row};
+    block::Flow flow;
+    flow.addTable(t);
+
+    page::FlowLayouter layouter(fx.fonts);
+    const auto pages = layouter.layout(flow, seq);
+    REQUIRE(pages.size() == 1);
+
+    // 列の中身が折り返さない: 「項目零」と「約物の…従う」はそれぞれ 1 行に並ぶ
+    auto pos = [&](char32_t ch) {
+        const uint32_t gid = fx.jp->glyphIndex(ch);
+        Point p{-1, -1};
+        for (const dl::Item& item : pages[0].dl.items)
+            if (const auto* run = std::get_if<dl::GlyphRun>(&item))
+                for (const dl::Glyph& g : run->glyphs) if (g.gid == gid) p = g.pos;
+        return p;
+    };
+    const auto zero = pos(U'零'), yaku = pos(U'約'), shitagau = pos(U'従'), biko = pos(U'考');
+    REQUIRE(zero.x >= 0);
+    REQUIRE(yaku.x >= 0);
+    CHECK(pos(U'目').y == doctest::Approx(zero.y));
+    CHECK(shitagau.y == doctest::Approx(yaku.y));
+    // 列の幅（その列の内容の始まりから次の列の内容の始まりまで）: 説明の列は 10 字ぶん以上あり、
+    // 行末揃えの数値の列（「6」→「説」）より広い
+    const Pt valueToDesc = pos(U'説').x - pos(U'6').x;
+    const Pt col3 = biko.x - yaku.x;
+    CHECK(col3 > 9.0f * 10.0f);
+    CHECK(valueToDesc > 0.0f);
+    CHECK(col3 > valueToDesc);
+    CHECK(biko.x < seq.master.bodyRect(1).right());
+}

@@ -651,7 +651,11 @@ void Flower::fillLogicalRect(Pt inline0, Pt inline1, Pt block0, Pt block1, const
 
 Pt Flower::measureParagraph(const inl::Paragraph& para, Pt lineLength, Pt* naturalMax) {
     const inl::ConstantLineShape shape(std::max(1.0f, lineLength));
-    const inl::ParagraphFragment frag = layouter_.layout(resolved(para), wm(), shape);
+    inl::Paragraph r = resolved(para);
+    // 自然幅を測るときは揃えを行頭にする。行末・中央揃えのアキは LineBox::indent に入るので、
+    // そのままだと「行長 − 内容」（表の列幅の計測では約 1e6pt）が自然幅に混ざる
+    if (naturalMax) r.style.align = Align::Start;
+    const inl::ParagraphFragment frag = layouter_.layout(r, wm(), shape);
     if (naturalMax) {
         Pt m = 0.0f;
         for (const inl::LineBox& l : frag.lines) m = std::max(m, l.naturalLength + l.indent);
@@ -862,7 +866,8 @@ void Flower::placeHeading(const block::HeadingBlock& h, const PageStart* resume)
             // 見出しのグリフの前に入れる（keepWithNext の巻き取りで一緒に消えるように）
             const size_t at = std::min(blockItemStart_, page().dl.items.size());
             page().dl.items.insert(page().dl.items.begin() + static_cast<ptrdiff_t>(at), bm);
-            if (pending_ && pending_->itemStart >= at) pending_->itemStart += 1;
+            // 保留がこの見出しから始まる（itemStart == at）ならしおりも巻き戻しの範囲に入れる（ずらすと残って白紙が続く）
+            if (pending_ && pending_->itemStart > at) pending_->itemStart += 1;
         }
         if (!trial_) {
             collected_.headings.push_back(RefInfo::Heading{para.text(), h.level, page().number});
