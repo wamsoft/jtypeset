@@ -13,10 +13,12 @@
 #include <cstring>
 #include <limits>
 #include <fstream>
+#include <list>
 #include <unordered_map>
 
 #include <glyphware/Face.h>
 
+#include "typeset/dl/item_index.hpp"
 #include "typeset/font/font_set.hpp"
 #include "typeset/image/image.hpp"
 #include "path_raster.hpp"
@@ -43,7 +45,10 @@ struct Target {
         return cov >= threshold ? 255u : 0u;
     }
 
-    uint32_t* row(int y) const { return pixels + static_cast<ptrdiff_t>(stride) * y; }
+    /// pixels の 0 行目のデバイス座標（clip の cy0..cy1 もデバイス座標）
+    int originY = 0;
+
+    uint32_t* row(int y) const { return pixels + static_cast<ptrdiff_t>(stride) * (y - originY); }
 };
 
 /**
@@ -326,19 +331,38 @@ glyphware::StrokeCap toGw(StrokeCap c) {
 //------------------------------------------------------------------------------
 
 struct RasterRenderer::Impl {
-    std::unordered_map<MaskKey, CachedMask, MaskKeyHash> cache;
+    // LRU: lru の先頭が最近使ったもの。cache の値が lru の位置を持つ
+    struct Entry {
+        CachedMask mask;
+        std::list<MaskKey>::iterator pos;
+    };
+    std::unordered_map<MaskKey, Entry, MaskKeyHash> cache;
+    std::list<MaskKey> lru;
     size_t cacheBytes = 0;
     size_t cacheMax = 64u * 1024u * 1024u;
 
-    void evict() {
-        if (cacheMax && cacheBytes > cacheMax) {
-            cache.clear();
-            cacheBytes = 0;
+    /// 上限を超えたら長く使っていないものから捨てる（keep は捨てない）
+    void evict(const MaskKey& keep) {
+        while (cacheMax && cacheBytes > cacheMax && lru.size() > 1) {
+            const MaskKey victim = lru.back();
+            if (victim == keep) break;
+            auto it = cache.find(victim);
+            if (it != cache.end()) {
+                cacheBytes -= it->second.mask.coverage.size();
+                cache.erase(it);
+            }
+            lru.pop_back();
         }
+    }
+    void clear() {
+        cache.clear();
+        lru.clear();
+        cacheBytes = 0;
     }
 
     void drawItems(Target& t, const std::vector<dl::Item>& items, const Matrix& ctm,
                    float opacity, bool useCache);
+    void drawItem(Target& t, const dl::Item& item, const Matrix& ctm, float opacity, bool useCache);
     void drawGlyphRun(Target& t, const dl::GlyphRun& run, const Matrix& ctm, float opacity,
                       bool useCache);
     /// ぼかし付きの GlyphRun（影）。行全体のカバレッジを 1 枚に集めてぼかし、1 回で合成する
@@ -399,7 +423,9 @@ void RasterRenderer::Impl::blendGlyph(Target& t, glyphware::Face& face, uint32_t
     key.phaseY = phaseY;
 
     auto it = cache.find(key);
-    if (it == cache.end()) {
+    if (it != cache.end()) {
+        lru.splice(lru.begin(), lru, it->second.pos);
+    } else {
         glyphware::RenderParams p = params;
         p.transform.dx = phaseX * 0.25f;
         p.transform.dy = phaseY * 0.25f;
@@ -418,13 +444,12 @@ void RasterRenderer::Impl::blendGlyph(Target& t, glyphware::Face& face, uint32_t
                         static_cast<size_t>(mask.width));
         }
         cacheBytes += cm.coverage.size();
-        it = cache.emplace(key, std::move(cm)).first;
-        evict();
-        it = cache.find(key);
-        if (it == cache.end()) return;
+        lru.push_front(key);
+        it = cache.emplace(key, Entry{std::move(cm), lru.begin()}).first;
+        evict(key);
     }
 
-    const CachedMask& cm = it->second;
+    const CachedMask& cm = it->second.mask;
     if (cm.width <= 0 || cm.rows <= 0) return;
     const int ox = static_cast<int>(baseX) + cm.left;
     const int oy = -(static_cast<int>(baseY) + cm.top);
@@ -587,10 +612,23 @@ void RasterRenderer::Impl::drawGlyphRun(Target& t, const dl::GlyphRun& run, cons
     const PaintSampler strokePaint = run.stroke ? makeSampler(run.stroke->color, deviceBox, ctm)
                                                 : PaintSampler{};
 
+    // バッファの外のグリフはマスクを作る前に飛ばす（ペン位置から 2.5em ＋ 線幅の円で判定。大きめでよい）
+    float reach = run.size * 2.5f + run.embolden + (run.stroke ? run.stroke->width : 0.0f);
+    {
+        const float a = std::sqrt(ctm.xx * ctm.xx + ctm.yx * ctm.yx);
+        const float b = std::sqrt(ctm.xy * ctm.xy + ctm.yy * ctm.yy);
+        reach = reach * std::max(a, b) + 2.0f;
+    }
     for (const dl::Glyph& g : run.glyphs) {
         Matrix m = multiply(Matrix::fromMat2(g.xform), base);
         m = multiply(Matrix::translation(g.pos.x, g.pos.y), m);
         m = multiply(ctm, m);
+        {
+            const float gx = std::max(std::fabs(g.xform.xx) + std::fabs(g.xform.xy),
+                                      std::fabs(g.xform.yx) + std::fabs(g.xform.yy));
+            const float r = reach * std::max(1.0f, gx);
+            if (m.dx + r < t.cx0 || m.dx - r > t.cx1 || m.dy + r < t.cy0 || m.dy - r > t.cy1) continue;
+        }
 
         if (run.fill) {
             blendGlyph(t, face, g.gid, m, 0.0f, StrokeJoin::Round, StrokeCap::Round,
@@ -621,9 +659,19 @@ void RasterRenderer::Impl::drawPath(Target& t, const dl::PathItem& item, const M
         deviceBox = dev.controlBounds();
     }
 
+    // スキャンラインはバッファの行（0 始まり）で回すので、デバイス座標を originY だけずらす（整数なので誤差なし）
+    std::vector<std::vector<Point>> shifted;
+    const std::vector<std::vector<Point>>* fillPolys = &polys;
+    if (t.originY != 0) {
+        shifted = polys;
+        for (auto& poly : shifted)
+            for (Point& p : poly) p.y -= static_cast<float>(t.originY);
+        fillPolys = &shifted;
+    }
     detail::Coverage cov;
     if (item.fill) {
-        if (detail::rasterizePolygons(polys, item.evenOdd, t.width, t.height, cov)) {
+        if (detail::rasterizePolygons(*fillPolys, item.evenOdd, t.width, t.height, cov)) {
+            cov.y0 += t.originY;
             blendMaskPaint(t, cov.a.data(), cov.width, cov.height, cov.width, cov.x0, cov.y0,
                            makeSampler(*item.fill, deviceBox, ctm), opacity);
         }
@@ -632,7 +680,12 @@ void RasterRenderer::Impl::drawPath(Target& t, const dl::PathItem& item, const M
         const float devScale = std::sqrt(std::fabs(ctm.determinant()));
         const auto strokePolys = detail::strokeToPolygons(
             polys, closed, item.stroke->width * devScale, item.stroke->join, item.stroke->cap);
-        if (detail::rasterizePolygons(strokePolys, false, t.width, t.height, cov)) {
+        auto sp = strokePolys;
+        if (t.originY != 0)
+            for (auto& poly : sp)
+                for (Point& p : poly) p.y -= static_cast<float>(t.originY);
+        if (detail::rasterizePolygons(sp, false, t.width, t.height, cov)) {
+            cov.y0 += t.originY;
             blendMaskPaint(t, cov.a.data(), cov.width, cov.height, cov.width, cov.x0, cov.y0,
                            makeSampler(item.stroke->color, deviceBox, ctm), opacity);
         }
@@ -663,18 +716,33 @@ void RasterRenderer::Impl::drawImage(Target& t, const dl::ImageItem& item, const
                static_cast<uint32_t>(std::clamp(255.0f * item.opacity * opacity + 0.5f, 0.0f, 255.0f)));
 }
 
+namespace {
+/// デバイスの矩形 r がバッファの描く範囲の外
+bool outside(const Target& t, const Rect& r) {
+    if (r.w <= 0.0f && r.h <= 0.0f) return true;
+    return r.right() < t.cx0 || r.x > t.cx1 || r.bottom() < t.cy0 || r.y > t.cy1;
+}
+} // namespace
+
 void RasterRenderer::Impl::drawItems(Target& t, const std::vector<dl::Item>& items,
                                      const Matrix& ctm, float opacity, bool useCache) {
-    for (const dl::Item& item : items) {
+    for (const dl::Item& item : items) drawItem(t, item, ctm, opacity, useCache);
+}
+
+void RasterRenderer::Impl::drawItem(Target& t, const dl::Item& item,
+                                    const Matrix& ctm, float opacity, bool useCache) {
+    {
         if (const auto* run = std::get_if<dl::GlyphRun>(&item)) {
             drawGlyphRun(t, *run, ctm, opacity, useCache);
         } else if (const auto* path = std::get_if<dl::PathItem>(&item)) {
+            if (outside(t, dl::conservativeBounds(item, ctm))) return;
             drawPath(t, *path, ctm, opacity);
         } else if (const auto* rect = std::get_if<dl::RectItem>(&item)) {
             drawRect(t, *rect, ctm, opacity);
         } else if (const auto* img = std::get_if<dl::ImageItem>(&item)) {
             drawImage(t, *img, ctm, opacity);
         } else if (const auto* group = std::get_if<dl::Group>(&item)) {
+            if (outside(t, dl::conservativeBounds(item, ctm))) return;
             Target sub = t;
             if (group->clip) {
                 // 親座標系のクリップ矩形をデバイスへ（回転があれば外接矩形）
@@ -690,7 +758,7 @@ void RasterRenderer::Impl::drawItems(Target& t, const std::vector<dl::Item>& ite
                 sub.cy0 = std::max(t.cy0, static_cast<int>(std::floor(y0)));
                 sub.cx1 = std::min(t.cx1, static_cast<int>(std::ceil(x1)));
                 sub.cy1 = std::min(t.cy1, static_cast<int>(std::ceil(y1)));
-                if (sub.cx0 >= sub.cx1 || sub.cy0 >= sub.cy1) continue;
+                if (sub.cx0 >= sub.cx1 || sub.cy0 >= sub.cy1) return;
             }
             drawItems(sub, group->children, multiply(ctm, group->xform),
                       opacity * group->opacity, useCache);
@@ -703,12 +771,10 @@ void RasterRenderer::Impl::drawItems(Target& t, const std::vector<dl::Item>& ite
 RasterRenderer::RasterRenderer() : impl_(std::make_unique<Impl>()) {}
 RasterRenderer::~RasterRenderer() = default;
 
-void RasterRenderer::clearCache() {
-    impl_->cache.clear();
-    impl_->cacheBytes = 0;
-}
+void RasterRenderer::clearCache() { impl_->clear(); }
 
 void RasterRenderer::setCacheMaxBytes(size_t bytes) { impl_->cacheMax = bytes; }
+size_t RasterRenderer::cacheBytes() const { return impl_->cacheBytes; }
 
 void RasterRenderer::render(const dl::DisplayList& list,
                             uint32_t* pixels, int width, int height, int stridePixels,
@@ -722,6 +788,23 @@ void RasterRenderer::render(const dl::DisplayList& list,
     t.cx0 = 0; t.cy0 = 0; t.cx1 = width; t.cy1 = height;
     t.threshold = alphaThreshold;
     impl_->drawItems(t, list.items, toDevice, 1.0f, useCache);
+}
+
+void RasterRenderer::render(const dl::DisplayList& list, const uint32_t* indices, size_t count,
+                            uint32_t* pixels, int width, int height, int stridePixels,
+                            const Matrix& toDevice, int deviceTop, bool useCache, uint8_t alphaThreshold) {
+    if (!pixels || width <= 0 || height <= 0) return;
+    Target t;
+    t.pixels = pixels;
+    t.width = width;
+    t.height = height;
+    t.stride = stridePixels;
+    t.originY = deviceTop;
+    t.cx0 = 0; t.cy0 = deviceTop; t.cx1 = width; t.cy1 = deviceTop + height;
+    t.threshold = alphaThreshold;
+    for (size_t k = 0; k < count; ++k) {
+        if (indices[k] < list.items.size()) impl_->drawItem(t, list.items[indices[k]], toDevice, 1.0f, useCache);
+    }
 }
 
 Bitmap RasterRenderer::render(const dl::DisplayList& list, const RasterOptions& opts) {
