@@ -1448,9 +1448,8 @@ struct Converter::Impl {
 
     std::vector<page::Page> layout() { return layout(pageSequence()); }
 
-    std::vector<page::Page> layout(const page::PageSequence& seq) {
+    page::FlowLayoutOptions layoutOptions() {
         const Options& o = opts;
-        page::FlowLayouter layouter(fonts);
         page::FlowLayoutOptions lo;
         lo.fields = {{u"title", u16(o.title)}, {u"author", u16(o.author)}, {u"date", u16(o.date)}};
         lo.drawGuides = o.drawGuides;
@@ -1462,10 +1461,26 @@ struct Converter::Impl {
         lo.footnoteMarkerFormat = u16(o.footnoteMarkerFormat);
         lo.footnoteLabelFormat = u16(o.footnoteLabelFormat);
         lo.footnotePerPage = o.footnotePerPage;
-        std::vector<page::Page> pages = layouter.layout(flow, seq, lo);
+        return lo;
+    }
+
+    void collectObjectErrors() {
         if (registry)
             for (const std::string& e : registry->errors()) warnings.push_back(e);
+    }
+
+    std::vector<page::Page> layout(const page::PageSequence& seq) {
+        page::FlowLayouter layouter(fonts);
+        std::vector<page::Page> pages = layouter.layout(flow, seq, layoutOptions());
+        collectObjectErrors();
         return pages;
+    }
+
+    page::ContinuousDocument layoutContinuous(const page::PageMaster& master, const page::ContinuousOptions& copts) {
+        page::FlowLayouter layouter(fonts);
+        page::ContinuousDocument doc = layouter.layoutContinuous(flow, master, layoutOptions(), copts);
+        collectObjectErrors();
+        return doc;
     }
 };
 
@@ -1484,6 +1499,10 @@ const block::Flow& Converter::convert(const std::string& markdown) {
 
 std::vector<page::Page> Converter::layout() { return impl_->layout(); }
 std::vector<page::Page> Converter::layout(const page::PageSequence& seq) { return impl_->layout(seq); }
+page::ContinuousDocument Converter::layoutContinuous(const page::PageMaster& master,
+                                                     const page::ContinuousOptions& copts) {
+    return impl_->layoutContinuous(master, copts);
+}
 page::PageSequence Converter::pageSequence() const { return impl_->pageSequence(); }
 const block::Flow& Converter::flow() const { return impl_->flow; }
 const Options& Converter::options() const { return impl_->opts; }

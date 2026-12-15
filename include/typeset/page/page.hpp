@@ -1,6 +1,8 @@
 #ifndef TYPESET_PAGE_PAGE_HPP
 #define TYPESET_PAGE_PAGE_HPP
 
+#include <cstddef>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
@@ -82,13 +84,16 @@ struct Region {
     /// 段末に確保した量（脚注）と、段末に置く脚注（FlowLayouter がページを閉じるときに描く）
     Pt reserved = 0.0f;
     std::vector<inl::Paragraph> footnotes;
+    /// 連続モード（FlowLayouter::layoutContinuous）で、前のブロックの続きから組む段。used が 0 でも先頭扱いしない
+    /// （ブロックごとに used を 0 に戻して局所座標で組むため）
+    bool continuation = false;
 
     /// 行の長さ（縦組みなら段の高さ、横組みなら幅）
     Pt lineLength() const { return isVertical(writingMode) ? area.h : area.w; }
     /// 行送り方向の全長
     Pt blockExtent() const { return isVertical(writingMode) ? area.w : area.h; }
     Pt remaining() const { return blockExtent() - used - reserved; }
-    bool fresh() const { return used <= 0.0f; }
+    bool fresh() const { return used <= 0.0f && !continuation; }
 
     /// used + offset の位置に始まる、行送り pitch の 1 行目の行頭（中心線上の点）
     Point lineOrigin(Pt blockOffset, Pt pitch, Pt inlineOffset = 0.0f) const;
@@ -123,11 +128,31 @@ private:
 };
 
 /**
+ * 置いた段落（ヒットテスト・選択・検索の強調用）。frag と origin を inl の hitTest / caretRect / rectsFor に渡す
+ */
+struct PlacedParagraph {
+    enum class Role : uint8_t {
+        Body,       ///< ブロックの本文（段落・見出し・セル・キャプション・目次・リストの項目）
+        Label,      ///< ラベル付き段落・リストのラベル
+        Footnote,   ///< 脚注（ページの段末。連続モードは注のブロック）
+        Running,    ///< 柱・ノンブル
+    };
+    inl::ParagraphFragment frag;
+    WritingMode writingMode = WritingMode::HorizontalTb;
+    Point origin;               ///< emitParagraph に渡した 1 行目の行頭（ページ座標。連続モードはブロックの局所座標）
+    Role role = Role::Body;
+    size_t blockIndex = static_cast<size_t>(-1);   ///< Flow のブロック（柱・段末の脚注は -1）
+    size_t item = 0;            ///< dl の何番目の要素から描いたか
+};
+
+/**
  * 出来上がったページ
  */
 struct Page {
     int number = 1;
     dl::DisplayList dl;
+    /// dl に描いた段落（段をまたいだ段落は断片ごとに 1 つ）
+    std::vector<PlacedParagraph> paragraphs;
 };
 
 } // namespace typeset::page

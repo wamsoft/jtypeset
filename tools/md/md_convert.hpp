@@ -9,6 +9,7 @@
 #include "typeset/block/block.hpp"
 #include "typeset/font/font_set.hpp"
 #include "typeset/obj/object.hpp"
+#include "typeset/page/flow_layouter.hpp"
 #include "typeset/page/page.hpp"
 
 /**
@@ -103,6 +104,9 @@ public:
     std::vector<page::Page> layout();
     /// 判型を差し替えて組む（ビューワーの縦長 1 ページなど。設定の判型は pageSequence() で取って書き換える）
     std::vector<page::Page> layout(const page::PageSequence& seq);
+    /// 連続モードで組む（ビューワー用。FlowLayouter::layoutContinuous。master の幅と余白で組み、高さは使わない）
+    page::ContinuousDocument layoutContinuous(const page::PageMaster& master,
+                                              const page::ContinuousOptions& copts = {});
     page::PageSequence pageSequence() const;
 
     const block::Flow& flow() const;
