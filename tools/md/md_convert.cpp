@@ -55,10 +55,17 @@ std::string pathString(const fs::path& p) {
 } // namespace
 
 bool readFileBytes(const std::string& path, std::string& out) {
-    std::ifstream f(u8path(path), std::ios::binary);
-    if (!f) return false;
-    out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-    return true;
+    // フォルダは開かない（libstdc++ はフォルダを開けてしまい、読むと例外を投げる）
+    std::error_code ec;
+    if (path.empty() || fs::is_directory(u8path(path), ec)) return false;
+    try {
+        std::ifstream f(u8path(path), std::ios::binary);
+        if (!f) return false;
+        out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        return !f.bad();
+    } catch (const std::exception&) {
+        return false;
+    }
 }
 
 bool writeFileBytes(const std::string& path, const std::string& bytes) {
@@ -293,12 +300,6 @@ std::string joinPath(const std::string& base, const std::string& p) {
     return pathString(u8path(base) / u8path(p));
 }
 
-/// base からの相対、無ければそのまま（Python 版の os.path.join(base_dir, path) → 無ければ path）
-std::string resolvePath(const std::string& base, const std::string& p) {
-    std::string full = isAbsolute(p) ? p : joinPath(base, p);
-    if (!fileExists(full)) full = p;
-    return full;
-}
 
 // ---- ルビ（Python 版 RUBY_RE と同じ 3 通り。UTF-16 の上で探す）----
 
@@ -412,6 +413,7 @@ struct Converter::Impl {
     Options opts;
     Value overrides;
     std::string baseDir;
+    Safety safety;
     font::FontSet fonts;
     std::unique_ptr<obj::ObjectRegistry> registry;
     bool mermaid = false;
@@ -437,6 +439,44 @@ struct Converter::Impl {
         return s;
     }
 
+    // ---- ファイル（Safety の制限をここで掛ける）----
+
+    /// ネットワークのパスか（UNC・\\?\UNC・//host）。ファイルシステムに触らずに字面で見る
+    static bool isNetworkPath(const std::string& p) {
+        if (p.size() < 2) return false;
+        const bool sep0 = p[0] == '\\' || p[0] == '/', sep1 = p[1] == '\\' || p[1] == '/';
+        return sep0 && sep1;
+    }
+
+    /// 開いてよいパスか（存在・通常のファイル・大きさ）。ネットワークのパスは文書のフォルダの中だけ（文書自体が共有に
+    /// あるとき）。存在を確かめる前に字面で弾くので、弾いたパスにはファイルシステムで触れない
+    bool fileOk(const std::string& path) const {
+        if (path.empty()) return false;
+        if (!safety.allowNetworkPaths && isNetworkPath(path)) {
+            const fs::path base = u8path(baseDir).lexically_normal();
+            const fs::path p = u8path(path).lexically_normal();
+            const std::string b = pathString(base), q = pathString(p);
+            if (!isNetworkPath(b) || q.compare(0, b.size(), b) != 0) return false;
+        }
+        std::error_code ec;
+        const fs::path p = u8path(path);
+        if (safety.maxFileBytes == 0 && safety.allowNetworkPaths) return fs::exists(p, ec) && !fs::is_directory(p, ec);   // 既定（制限なし）はフォルダ以外なら通す
+        if (!fs::is_regular_file(p, ec)) return false;
+        const auto n = fs::file_size(p, ec);
+        return !ec && (safety.maxFileBytes == 0 || n <= safety.maxFileBytes);
+    }
+
+    /// baseDir からの相対、無ければそのまま（Python 版の os.path.join(base_dir, path) → 無ければ path）。Safety を通す
+    std::string resolve(const std::string& p) const {
+        std::string full = isAbsolute(p) ? p : joinPath(baseDir, p);
+        if (!fileOk(full)) full = p;
+        return full;
+    }
+
+    bool readFile(const std::string& path, std::string& out) const {
+        return fileOk(path) && readFileBytes(path, out);
+    }
+
     // ---- 準備 ----
 
     void setupFonts() {
@@ -453,15 +493,14 @@ struct Converter::Impl {
             const std::string key = getS("key");
             const Value* iv = f.get("index");
             const int index = iv ? static_cast<int>(iv->asNumber(0)) : 0;
-            std::string full = isAbsolute(path) ? path : joinPath(baseDir, path);
-            if (!fileExists(full)) full = path;
+            const std::string full = resolve(path);
             const Value* famV = f.get("family");
             const Value* langV = f.get("languages");
             const Value* lazyV = f.get("lazy");
             const bool declared = f.has("family") || f.has("weight") || f.has("italic") || f.has("languages") ||
                                   (lazyV && lazyV->asBool());
             if (declared) {
-                if (!fileExists(full)) {
+                if (!fileOk(full)) {
                     warnings.push_back("font not found: " + path);
                     continue;
                 }
@@ -491,7 +530,7 @@ struct Converter::Impl {
             if (loaded.count(key)) continue;
             for (const std::string& cand : defaultFontCandidates(key)) {
                 std::string full = isAbsolute(cand) ? cand : joinPath(baseDir, cand);
-                if (!fileExists(full)) full = fileExists(cand) ? cand : std::string();
+                if (!fileOk(full)) full = fileOk(cand) ? cand : std::string();
                 if (!full.empty() && loadFont(full, key, 0)) {
                     loaded[key] = true;
                     break;
@@ -503,7 +542,7 @@ struct Converter::Impl {
             if (!loaded.count(key) || loaded.count(std::string(key) + "-bold")) continue;
             for (const std::string& cand : defaultBoldCandidates(key)) {
                 std::string full = isAbsolute(cand) ? cand : joinPath(baseDir, cand);
-                if (!fileExists(full)) full = fileExists(cand) ? cand : std::string();
+                if (!fileOk(full)) full = fileOk(cand) ? cand : std::string();
                 if (!full.empty()) {
                     font::FontDeclaration d;
                     d.key = std::string(key) + "-bold";
@@ -527,7 +566,7 @@ struct Converter::Impl {
     /// フォントを開く（バイト列を自分で読むので UTF-8 のパスが通る）
     bool loadFont(const std::string& path, const std::string& key, int index) {
         std::string bytes;
-        if (!readFileBytes(path, bytes)) return false;
+        if (!readFile(path, bytes)) return false;
         return static_cast<bool>(fonts.loadMemory(key.empty() ? path : key, bytes.data(), bytes.size(), index));
     }
 
@@ -565,10 +604,10 @@ struct Converter::Impl {
             hyphenation = std::make_unique<text::HyphenationDictionary>();
             for (const auto& kv : spec.map) {
                 const std::string path = kv.second.asString();
-                const std::string full = resolvePath(baseDir, path);
+                const std::string full = resolve(path);
                 std::string bytes;
                 size_t n = 0;
-                if (readFileBytes(full, bytes)) n = hyphenation->forLanguage(kv.first).addPatterns(bytes);
+                if (readFile(full, bytes)) n = hyphenation->forLanguage(kv.first).addPatterns(bytes);
                 if (n == 0) warnings.push_back("hyphenation patterns not loaded: " + path);
             }
             if (hyphenation->empty()) hyphenation.reset();
@@ -613,6 +652,10 @@ struct Converter::Impl {
             handlers::MicroTexOptions mo;
             const Value* rd = m.get("res_dir");
             if (rd) mo.resDir = rd->asString();
+            if (!safety.allowNetworkPaths && isNetworkPath(mo.resDir)) {
+                warnings.push_back("math.res_dir on the network is ignored: " + mo.resDir);
+                mo.resDir.clear();
+            }
             mo.textFamily = opts.fontBody.empty() ? "serif" : opts.fontBody[0];
             mo.sansFamily = opts.fontHeading.empty() ? "sans" : opts.fontHeading[0];
             registry->add("tex", handlers::makeMicroTexHandler(fonts, mo));
@@ -621,6 +664,11 @@ struct Converter::Impl {
             registry.reset();
 #endif
         } else if (handler == "command") {
+            if (!safety.allowCommands) {
+                warnings.push_back("math.handler=command is disabled for this document");
+                registry.reset();
+                return;
+            }
             const Value* cmd = m.get("command");
             if (!cmd || cmd->asString().empty()) {
                 warnings.push_back("math.handler=command needs math.command");
@@ -1213,15 +1261,22 @@ struct Converter::Impl {
     }
 
     std::shared_ptr<dl::Image> loadImage(const std::string& src) {
-        std::string path = isAbsolute(src) ? src : joinPath(baseDir, src);
-        if (!fileExists(path)) path = src;
-        if (!fileExists(path)) {
+        const std::string path = resolve(src);
+        if (!fileOk(path)) {
             warnings.push_back("image not found: " + src);
             return nullptr;
         }
         std::string bytes;
         std::shared_ptr<dl::Image> img;
-        if (readFileBytes(path, bytes)) img = image::loadMemory(bytes.data(), bytes.size());
+        if (readFile(path, bytes)) {
+            int w = 0, h = 0;
+            if (safety.maxImagePixels != 0 && image::probeMemory(bytes.data(), bytes.size(), w, h) &&
+                static_cast<uint64_t>(w) * static_cast<uint64_t>(h) > safety.maxImagePixels) {
+                warnings.push_back("image too large: " + src + " (" + std::to_string(w) + "x" + std::to_string(h) + ")");
+                return nullptr;
+            }
+            img = image::loadMemory(bytes.data(), bytes.size());
+        }
         if (!img) warnings.push_back("image load failed: " + src);
         return img;
     }
@@ -1534,10 +1589,21 @@ struct Converter::Impl {
     }
 };
 
-Converter::Converter(Options options, std::string baseDir, Value overrides) : impl_(std::make_unique<Impl>()) {
+Safety Safety::untrusted() {
+    Safety s;
+    s.allowCommands = false;
+    s.allowNetworkPaths = false;
+    s.maxFileBytes = 256ull << 20;
+    s.maxImagePixels = 64ull << 20;
+    return s;
+}
+
+Converter::Converter(Options options, std::string baseDir, Value overrides, Safety safety)
+    : impl_(std::make_unique<Impl>()) {
     impl_->opts = std::move(options);
     impl_->baseDir = std::move(baseDir);
     impl_->overrides = std::move(overrides);
+    impl_->safety = safety;
 }
 
 Converter::~Converter() = default;

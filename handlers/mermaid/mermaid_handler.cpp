@@ -370,6 +370,9 @@ obj::ObjectResult renderSequence(Canvas& cv, const SequenceDiagram& d, const The
 
 namespace {
 
+/// flowchart の大きさの上限
+constexpr size_t kMaxNodes = 300, kMaxEdges = 600;
+
 /// 解析して描く（canvas が null なら解析だけ）。失敗なら error に理由
 obj::ObjectResult parseAndRender(const std::u16string& source, Canvas* cv, const Theme* th, std::string& error) {
     obj::ObjectResult res;
@@ -380,7 +383,17 @@ obj::ObjectResult parseAndRender(const std::u16string& source, Canvas* cv, const
     };
     if (kind == "flowchart") {
         Flowchart d;
-        run(d, parseFlowchart, renderFlowchart);
+        // 配置（交差を減らす並べ替え）は線の数に対して重いので、大きすぎる図は描かずに断る（UI が止まらないように）
+        auto parseLimited = [](const std::u16string& s, Flowchart& f, std::string& e) {
+            if (!parseFlowchart(s, f, e)) return false;
+            if (f.nodes.size() > kMaxNodes || f.edges.size() > kMaxEdges) {
+                e = "diagram too large (" + std::to_string(f.nodes.size()) + " nodes, " +
+                    std::to_string(f.edges.size()) + " edges)";
+                return false;
+            }
+            return true;
+        };
+        run(d, parseLimited, renderFlowchart);
         if (error.empty() && d.nodes.empty()) error = "no nodes";
     } else if (kind == "sequence") {
         SequenceDiagram d;

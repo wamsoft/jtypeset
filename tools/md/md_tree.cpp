@@ -171,8 +171,16 @@ struct TreeBuilder {
     TreeBuilder() { stack.push_back(&root); }
     Node* top() { return stack.back(); }
 
+    /// 入れ子の深さの上限。越えた分は今のノードに平らに入れる（`>` を 2 万重ねた文書などで、木をたどる再帰が
+    /// スタックを溢れさせないように。ふつうの文書はここまで深くならない）
+    static constexpr size_t kMaxDepth = 256;
+
     Node* push(NodeKind k) {
         Node* t = top();
+        if (stack.size() > kMaxDepth) {   // 同じノードをもう一度積む（pop と対にするため）
+            stack.push_back(t);
+            return t;
+        }
         t->children.emplace_back();
         Node* n = &t->children.back();
         n->kind = k;
@@ -183,7 +191,7 @@ struct TreeBuilder {
         if (stack.size() <= 1) return;
         const Node* child = stack.back();
         stack.pop_back();
-        stack.back()->extendLines(child->lineBegin, child->lineEnd);
+        if (stack.back() != child) stack.back()->extendLines(child->lineBegin, child->lineEnd);
     }
 
     void appendText(const std::string& s) {

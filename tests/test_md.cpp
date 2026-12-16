@@ -402,3 +402,64 @@ TEST_CASE("md: ブロックと入力の行範囲") {
     CHECK(last.begin == 26);
     CHECK(last.end == 27);
 }
+
+TEST_CASE("md: 信頼できない文書の制限（Safety::untrusted）") {
+    if (!haveFonts()) return;
+    auto has = [](const std::vector<std::string>& ws, const std::string& s) {
+        for (const std::string& w : ws)
+            if (w.find(s) != std::string::npos) return true;
+        return false;
+    };
+    // 外部コマンドのハンドラは使わない（front matter で指定しても）
+    {
+        Converter conv(Options{}, ".", Value::makeMap(), Safety::untrusted());
+        conv.convert("---\nmath:\n  handler: command\n  command: echo x\n---\n$$x$$\n");
+        CHECK(has(conv.warnings(), "disabled"));
+        CHECK((conv.registry() == nullptr || !conv.registry()->has("tex")));
+    }
+    // 既定（制限なし）は従来どおり使える
+    {
+        Converter conv;
+        conv.convert("---\nmath:\n  handler: command\n  command: echo x\n---\n# a\n");
+        REQUIRE(conv.registry() != nullptr);
+        CHECK(conv.registry()->has("tex"));
+    }
+    // 文書のフォルダの外の UNC の画像は開かない（ファイルシステムに触れる前に弾く）
+    {
+        Converter conv(Options{}, ".", Value::makeMap(), Safety::untrusted());
+        conv.convert("---\nfonts: ['\\\\example.invalid\\share\\f.otf']\n---\n![a](//example.invalid/share/a.png)\n");
+        CHECK(has(conv.warnings(), "image not found: //example.invalid/share/a.png"));
+        CHECK(has(conv.warnings(), "font not loaded: \\\\example.invalid\\share\\f.otf"));
+    }
+    // フォルダは開けない（通常のファイルだけ）
+    {
+        Converter conv(Options{}, ".", Value::makeMap(), Safety::untrusted());
+        conv.convert("![a](data)\n");
+        CHECK(has(conv.warnings(), "image not found: data"));
+    }
+    // 既定（制限なし）でもフォルダは読まない（libstdc++ はフォルダを開けて、読むと例外を投げる）
+    {
+        Converter conv;
+        CHECK_NOTHROW(conv.convert("---\nfonts: [[a]]\n---\n![a](data)\n"));
+        CHECK(has(conv.warnings(), "image not found: data"));
+    }
+}
+
+TEST_CASE("md: 深い入れ子でスタックを溢れさせない") {
+    if (!haveFonts()) return;
+    // 引用を 2 万重ね（木は上限の深さで平らになる）
+    {
+        std::string md(20000, '>');
+        md += " 深い\n";
+        Converter conv;
+        conv.convert(md);
+        CHECK(conv.flow().blocks.size() >= 1);
+    }
+    // front matter の [ を 5 万重ね
+    {
+        std::string md = "---\nfonts: " + std::string(50000, '[') + "\n---\n# a\n";
+        Converter conv;
+        conv.convert(md);
+        CHECK(conv.flow().blocks.size() >= 1);
+    }
+}

@@ -9,6 +9,7 @@
  * TeXRender の幅・高さは int で丸められるので、10 倍で組んで 1/10 に縮めて置く。
  */
 
+#include <algorithm>
 #include "microtex_handler.hpp"
 
 #include <cmath>
@@ -30,6 +31,9 @@
 namespace typeset::handlers {
 
 namespace {
+
+/// 式の括弧 { } の入れ子の上限（\frac の入れ子もここに入る）
+constexpr int kMaxBraceDepth = 100;
 
 constexpr float kOversample = 10.0f;
 
@@ -413,6 +417,19 @@ obj::ObjectHandler makeMicroTexHandler(font::FontSet& fonts, MicroTexOptions opt
         if (!c.initialized) {
             res.error = c.initError.empty() ? "MicroTeX not initialized" : c.initError;
             return res;
+        }
+
+        // MicroTeX の解析は再帰なので、括弧の入れ子が深い式はスタックを溢れさせる。先に深さを見て断る
+        {
+            int depth = 0, maxDepth = 0;
+            for (char16_t ch : req.source) {
+                if (ch == u'{') maxDepth = std::max(maxDepth, ++depth);
+                else if (ch == u'}' && depth > 0) --depth;
+            }
+            if (maxDepth > kMaxBraceDepth) {
+                res.error = "formula nests too deeply";
+                return res;
+            }
         }
 
         bool display = !req.inlineContext;

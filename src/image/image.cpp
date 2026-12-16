@@ -48,7 +48,7 @@ void putChunk(std::string& out, const char* type, const std::string& data) {
 } // namespace
 
 std::shared_ptr<dl::Image> loadMemory(const void* data, size_t size) {
-    if (!data || size == 0) return nullptr;
+    if (!data || size == 0 || size > static_cast<size_t>(INT32_MAX)) return nullptr;
     int w = 0, h = 0, ch = 0;
     stbi_uc* px = stbi_load_from_memory(static_cast<const stbi_uc*>(data), static_cast<int>(size),
                                         &w, &h, &ch, 4);
@@ -62,6 +62,12 @@ std::shared_ptr<dl::Image> loadMemory(const void* data, size_t size) {
     img->encoding = sniff(bytes, size);
     if (img->encoding != dl::Image::Encoding::None) img->encoded.assign(bytes, bytes + size);
     return img;
+}
+
+bool probeMemory(const void* data, size_t size, int& width, int& height) {
+    if (!data || size == 0 || size > static_cast<size_t>(INT32_MAX)) return false;
+    int ch = 0;
+    return stbi_info_from_memory(static_cast<const stbi_uc*>(data), static_cast<int>(size), &width, &height, &ch) != 0;
 }
 
 std::shared_ptr<dl::Image> loadFile(const std::string& path) {
