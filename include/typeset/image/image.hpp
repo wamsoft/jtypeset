@@ -17,6 +17,8 @@ namespace typeset::image {
 
 std::shared_ptr<dl::Image> loadFile(const std::string& path);
 std::shared_ptr<dl::Image> loadMemory(const void* data, size_t size);
+/// 展開せずに大きさだけ読む（読めない形式なら false）
+bool probeMemory(const void* data, size_t size, int& width, int& height);
 
 /// RGBA8888 から生成した画像（テスト・サンプル用）
 std::shared_ptr<dl::Image> fromRgba(int width, int height, const uint8_t* rgba);

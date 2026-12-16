@@ -231,10 +231,20 @@ struct FlowParser {
         return trim(s.substr(start, i - start));
     }
 
+    int depth = 0;   ///< [ { の入れ子（深すぎる入力でスタックを溢れさせない）
+
     Value value(bool inMap) {
         ws();
-        if (i < s.size() && s[i] == '[') return seq();
-        if (i < s.size() && s[i] == '{') return mapping();
+        if (i < s.size() && (s[i] == '[' || s[i] == '{')) {
+            if (depth >= 64) {   // それより深いものは読み飛ばす（設定にそこまでの入れ子は無い）
+                i = s.size();
+                return Value();
+            }
+            ++depth;
+            Value v = s[i] == '[' ? seq() : mapping();
+            --depth;
+            return v;
+        }
         (void)inMap;
         return scalar(token(false));
     }

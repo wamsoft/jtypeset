@@ -1,6 +1,7 @@
 #ifndef TYPESET_TOOLS_MD_CONVERT_HPP
 #define TYPESET_TOOLS_MD_CONVERT_HPP
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -91,10 +92,25 @@ struct SourceRange {
     bool valid() const { return begin >= 0; }
 };
 
+/**
+ * 信頼できない文書（ダウンロードしたもの等）を開くときの制限。ビューワーが Converter に渡す。front matter からは変えられない。
+ * 既定はすべて許す（自分の文書を PDF にするコマンドラインと同じ）
+ */
+struct Safety {
+    bool allowCommands = true;       ///< 外部コマンドのハンドラ（math.handler: command）を許す
+    bool allowNetworkPaths = true;   ///< 文書のフォルダの外の UNC（\\host\share、//host/share）を開く
+    uint64_t maxFileBytes = 0;       ///< 読むファイル（画像・フォント・ハイフネーションのパターン）の上限。0 = 無制限
+    uint64_t maxImagePixels = 0;     ///< 画像の画素数の上限（幅 × 高さ。展開の前に見る）。0 = 無制限
+
+    /// 信頼できない文書向けの値（コマンドなし、文書のフォルダの外のネットワークのパスなし、256MB、64M 画素）
+    static Safety untrusted();
+};
+
 class Converter {
 public:
     /// overrides は front matter より優先する設定（コマンドライン）。baseDir は画像・フォントの相対パスの基準
-    explicit Converter(Options options = {}, std::string baseDir = ".", Value overrides = Value::makeMap());
+    explicit Converter(Options options = {}, std::string baseDir = ".", Value overrides = Value::makeMap(),
+                       Safety safety = {});
     ~Converter();
     Converter(const Converter&) = delete;
     Converter& operator=(const Converter&) = delete;

@@ -525,6 +525,9 @@ void resolveClusterEdges(Flowchart& f) {
 
 } // namespace
 
+/// subgraph の入れ子の上限（配置が入れ子をたどる再帰なので、深すぎる入力でスタックを溢れさせない）
+constexpr size_t kMaxClusterDepth = 32;
+
 bool parseFlowchart(const std::u16string& src, Flowchart& out, std::string& error) {
     out = Flowchart{};
     bool header = false;
@@ -570,6 +573,10 @@ bool parseFlowchart(const std::u16string& src, Flowchart& out, std::string& erro
                 }
                 if (c.id.empty()) c.id = u"subgraph" + std::u16string(1, static_cast<char16_t>(u'0' + out.clusters.size() % 10));
                 c.parent = clusterStack.empty() ? -1 : clusterStack.back();
+                if (clusterStack.size() >= kMaxClusterDepth) {
+                    error = lineError(ln, "subgraph nests too deeply");
+                    return false;
+                }
                 out.clusters.push_back(c);
                 clusterStack.push_back(static_cast<int>(out.clusters.size()) - 1);
                 continue;
