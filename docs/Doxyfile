@@ -12,7 +12,9 @@ OUTPUT_DIRECTORY       = build/docs/cpp
 OUTPUT_LANGUAGE        = Japanese
 INPUT_ENCODING         = UTF-8
 
-INPUT                  = docs/cpp_guide.md include/typeset
+INPUT                  = docs/cpp_guide.md include/typeset \
+                         tools/md/md_convert.hpp tools/md/md_yaml.hpp \
+                         handlers/microtex/microtex_handler.hpp handlers/mermaid/mermaid_handler.hpp
 FILE_PATTERNS          = *.hpp *.md
 RECURSIVE              = YES
 USE_MDFILE_AS_MAINPAGE = docs/cpp_guide.md

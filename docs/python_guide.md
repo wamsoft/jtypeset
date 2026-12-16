@@ -4,6 +4,10 @@ C++ コアの pybind11 バインディング `jtypeset`（拡張モジュール�
 API の一覧（クラス・メソッド・引数）は `make pydocs` で生成する HTML（`build/docs/python/index.html`）と
 型スタブ `python/jtypeset/_jtypeset/__init__.pyi`（pybind11-stubgen で生成。IDE の補完にも使われる）を参照。C++ の概念・座標系の説明は `docs/cpp_guide.md`。
 
+ビューワー向けの機能（ページに分けない連続モード `layoutContinuous`、見えている所だけの描画と点 → 文字・選択・検索の
+`view/`、組み直し用の `ShapeCache`）と、C++ 版 Markdown 変換器の信頼できない文書の制限（`md::Safety`）は、今のところ
+C++ だけにあります（[C++ ガイド](cpp_guide.md) の「ビューワー向け: 連続モードと view」）。
+
 ## インストール
 
 ```bash
@@ -213,7 +217,7 @@ layout = ts.layout_paragraph(fonts, result.paragraph, ts.WritingMode.HORIZONTAL_
 ```python
 reg = ts.ObjectRegistry()
 reg.add_microtex("tex", fonts, text_family="serif-ja")       # 同梱の MicroTeX で LaTeX 数式（ts.HAS_MICROTEX が True のビルド）
-reg.add_mermaid("mermaid", fonts, ["sans-ja"])               # mermaid の flowchart / sequenceDiagram（ts.HAS_MERMAID が True のビルド）
+reg.add_mermaid("mermaid", fonts, ["sans-ja"])               # mermaid の図（flowchart / sequence / pie / state / class / er / gantt。ts.HAS_MERMAID が True のビルド）
 # ts.mermaid_check(src) は解析だけして、組めないときの理由を返す（組めれば ""）
 reg.add_command("plot", "python samples/handlers/plot.py")   # 要求 JSON → 標準出力の SVG
 def bars(req):                                               # Python 関数でも可

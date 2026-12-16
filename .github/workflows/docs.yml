@@ -16,6 +16,8 @@ on:
       - "docs/**"
       - "mkdocs.yml"
       - "include/**"
+      - "tools/md/*.hpp"
+      - "handlers/*/*.hpp"
       - "python/**"
       - "samples/markdown/**"
       - ".github/workflows/docs.yml"
