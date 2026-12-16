@@ -947,5 +947,11 @@ TEST_CASE("mermaid: gantt") {
     CHECK_FALSE(parseGantt(u"gantt\nA :after zz, 1d\n", bad, err));
     CHECK_FALSE(parseGantt(u"gantt\nA :x1, after x2, 1d\nB :x2, after x1, 1d\n", bad, err));
     CHECK_FALSE(parseGantt(u"gantt\nA :2026-13-01, 1d\n", bad, err));
+    // 無限・巨大な期間や日付は受け付けない（目盛りを並べるのが終わらなかった）
+    CHECK_FALSE(parseGantt(u"gantt\nA :2026-01-01, infd\n", bad, err));
+    CHECK_FALSE(parseGantt(u"gantt\nA :2026-01-01, nand\n", bad, err));
+    CHECK_FALSE(parseGantt(u"gantt\nA :2026-01-01, 1e300d\n", bad, err));
+    CHECK_FALSE(parseGantt(u"gantt\ndateFormat X\nA :1e300, 1d\n", bad, err));
+    CHECK_FALSE(parseGantt(u"gantt\nA :a1, 2026-01-01, 300000d\nB :after a1, 300000d\n", bad, err));
     CHECK(diagramKind(u"gantt\n") == "gantt");
 }

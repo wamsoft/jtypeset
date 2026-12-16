@@ -155,6 +155,25 @@ TEST_CASE("svg import: rejects non-svg") {
     CHECK_FALSE(res.error.empty());
 }
 
+TEST_CASE("svg import: bounded work for nested use and deep nesting") {
+    // <use> が 2 つずつ次の段を参照する（展開すると 2^40 個）。上限で打ち切って終わること
+    std::string svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><defs>";
+    for (int k = 0; k < 40; ++k)
+        svg += "<g id=\"a" + std::to_string(k) + "\"><use href=\"#a" + std::to_string(k + 1) + "\"/><use href=\"#a" +
+               std::to_string(k + 1) + "\"/></g>";
+    svg += "<rect id=\"a40\" width=\"1\" height=\"1\" fill=\"black\"/></defs><use href=\"#a0\"/></svg>";
+    obj::ObjectResult res;
+    CHECK(obj::importSvg(svg, {}, res));
+    CHECK(res.items.size() <= 200000);
+
+    // 深い入れ子（再帰でスタックを使い切らないこと）
+    std::string deep = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\">";
+    for (int k = 0; k < 200000; ++k) deep += "<g>";
+    deep += "</svg>";
+    obj::ObjectResult r2;
+    CHECK(obj::importSvg(deep, {}, r2));
+}
+
 TEST_CASE("object registry: function handler, cache, missing handler") {
     obj::ObjectRegistry reg;
     int calls = 0;

@@ -15,7 +15,8 @@
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
 #define STBI_ONLY_BMP
-#define STBI_ONLY_GIF
+// GIF は読まない。stb_image の GIF の読み込みにヒープの書き越え（CVE-2026-5185。stbi__gif_load_next）があり、
+// 上流ではまだ直っていない。信頼できない文書の画像からも届くので、直った版が出るまで外す
 #include <stb_image.h>
 
 namespace typeset::image {

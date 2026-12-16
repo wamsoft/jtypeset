@@ -106,6 +106,10 @@ struct Safety {
     static Safety untrusted();
 };
 
+/// ネットワークに触れるパスか: 字面がネットワーク（UNC・\\?\UNC・//host）か、パスの途中か末尾のシンボリックリンクが
+/// ネットワークを指す。ネットワークの行き先にはファイルシステムで触れずに判定する（ビューワーで文書のリンクを開く前など）
+bool reachesNetwork(const std::string& path);
+
 class Converter {
 public:
     /// overrides は front matter より優先する設定（コマンドライン）。baseDir は画像・フォントの相対パスの基準

@@ -30,9 +30,15 @@ struct XmlNode {
     std::vector<XmlNode> children;
 };
 
+/// 読む入れ子の深さと、描く要素の数の上限（信頼できない SVG で、再帰がスタックを使い切ったり、
+/// <use> の参照の掛け算で展開が終わらなくなったりしないように）
+constexpr int kMaxNesting = 256;
+constexpr size_t kMaxWalk = 200000;
+
 struct XmlParser {
     const std::string& s;
     size_t i = 0;
+    int nesting = 0;
     std::vector<std::string> comments;
 
     explicit XmlParser(const std::string& src) : s(src) {}
@@ -52,6 +58,32 @@ struct XmlParser {
             }
         }
         return v;
+    }
+
+    /// 開いた要素の中身を、対応する終了タグまで再帰せずに読み飛ばす（深さを数える）
+    void skipBody() {
+        int level = 1;
+        while (i < s.size() && level > 0) {
+            const size_t lt = s.find('<', i);
+            if (lt == std::string::npos) { i = s.size(); return; }
+            i = lt;
+            size_t e;
+            if (startsWith("<!--")) {
+                e = s.find("-->", i + 4);
+                i = (e == std::string::npos) ? s.size() : e + 3;
+                continue;
+            }
+            if (startsWith("<![CDATA[")) {
+                e = s.find("]]>", i);
+                i = (e == std::string::npos) ? s.size() : e + 3;
+                continue;
+            }
+            e = s.find('>', i);
+            if (e == std::string::npos) { i = s.size(); return; }
+            if (s[i + 1] == '/') --level;
+            else if (s[i + 1] != '?' && s[i + 1] != '!' && s[e - 1] != '/') ++level;
+            i = e + 1;
+        }
     }
 
     /// 先頭の要素を読む。無ければ false
@@ -121,7 +153,13 @@ struct XmlParser {
             if (kc != std::string::npos && key.compare(0, 6, "xlink:") == 0) key = key.substr(6);
             out.attrs[key] = decodeEntities(value);
         }
-        // 子要素
+        // 子要素。深すぎる入れ子は子を読まずに飛ばす（中身は捨てる）
+        ++nesting;
+        struct Leave { int& n; ~Leave() { --n; } } leave{nesting};
+        if (nesting > kMaxNesting) {
+            skipBody();
+            return true;
+        }
         for (;;) {
             XmlNode child;
             if (parseElement(child)) {
@@ -496,6 +534,7 @@ struct Walker {
     std::map<std::string, const XmlNode*> defs;   // id → 要素
     std::vector<dl::Item> out;
     int depth = 0;
+    size_t walked = 0;   ///< 辿った要素の数（<use> の展開も数える）
 
     explicit Walker(const Ctx& c) : ctx(c) {}
 
@@ -529,6 +568,7 @@ struct Walker {
     }
 
     void walk(const XmlNode& n, Paint paint, Matrix ctm, bool inDefs) {
+        if (++walked > kMaxWalk) return;
         if (++depth > 200) { --depth; return; }
         std::map<std::string, std::string> attrs = n.attrs;
         auto st = attrs.find("style");

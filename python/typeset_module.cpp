@@ -540,7 +540,7 @@ Markdown → PDF は jtypeset.md（jtypeset-md コマンド）。)doc";
     py::class_<dl::Image, std::shared_ptr<dl::Image>>(m, "Image")
         .def_readonly("width", &dl::Image::width)
         .def_readonly("height", &dl::Image::height);
-    m.def("load_image", &image::loadFile, py::arg("path"), "PNG / JPEG / BMP / GIF を読む");
+    m.def("load_image", &image::loadFile, py::arg("path"), "PNG / JPEG / BMP を読む（GIF は脆弱性のため読まない）");
     m.def("image_from_rgba",
           [](int w, int h, py::bytes data) {
               const std::string s = data;

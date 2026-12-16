@@ -248,7 +248,7 @@ flowchart TD
 ```
 
 画像だけの段落は図になり、`{fig}` の番号（図 1）とキャプションが付きます。版面より大きい画像は段に合わせて縮みます。
-PNG / JPEG / BMP / GIF を読めます（JPEG は PDF にそのまま入ります）。
+PNG / JPEG / BMP を読めます（JPEG は PDF にそのまま入ります）。GIF は stb_image の脆弱性が直るまで読みません。
 
 ### 脚注
 
