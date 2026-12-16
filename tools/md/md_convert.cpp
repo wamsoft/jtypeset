@@ -55,10 +55,17 @@ std::string pathString(const fs::path& p) {
 } // namespace
 
 bool readFileBytes(const std::string& path, std::string& out) {
-    std::ifstream f(u8path(path), std::ios::binary);
-    if (!f) return false;
-    out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-    return true;
+    // フォルダは開かない（libstdc++ はフォルダを開けてしまい、読むと例外を投げる）
+    std::error_code ec;
+    if (path.empty() || fs::is_directory(u8path(path), ec)) return false;
+    try {
+        std::ifstream f(u8path(path), std::ios::binary);
+        if (!f) return false;
+        out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        return !f.bad();
+    } catch (const std::exception&) {
+        return false;
+    }
 }
 
 bool writeFileBytes(const std::string& path, const std::string& bytes) {
@@ -453,7 +460,7 @@ struct Converter::Impl {
         }
         std::error_code ec;
         const fs::path p = u8path(path);
-        if (safety.maxFileBytes == 0 && safety.allowNetworkPaths) return fs::exists(p, ec);   // 既定（制限なし）は従来どおり
+        if (safety.maxFileBytes == 0 && safety.allowNetworkPaths) return fs::exists(p, ec) && !fs::is_directory(p, ec);   // 既定（制限なし）はフォルダ以外なら通す
         if (!fs::is_regular_file(p, ec)) return false;
         const auto n = fs::file_size(p, ec);
         return !ec && (safety.maxFileBytes == 0 || n <= safety.maxFileBytes);

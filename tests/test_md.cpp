@@ -437,6 +437,12 @@ TEST_CASE("md: 信頼できない文書の制限（Safety::untrusted）") {
         conv.convert("![a](data)\n");
         CHECK(has(conv.warnings(), "image not found: data"));
     }
+    // 既定（制限なし）でもフォルダは読まない（libstdc++ はフォルダを開けて、読むと例外を投げる）
+    {
+        Converter conv;
+        CHECK_NOTHROW(conv.convert("---\nfonts: [[a]]\n---\n![a](data)\n"));
+        CHECK(has(conv.warnings(), "image not found: data"));
+    }
 }
 
 TEST_CASE("md: 深い入れ子でスタックを溢れさせない") {
