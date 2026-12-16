@@ -345,6 +345,22 @@ struct BlockParser {
     std::vector<Line> lines;
     size_t pos = 0;
     std::vector<std::string>* errors = nullptr;
+    int depth = 0;   ///< 列・対応の入れ子（"- - - …" や字下げの深い key: でスタックを溢れさせない）
+    static constexpr int kMaxDepth = 64;
+
+    struct DepthGuard {
+        int& d;
+        explicit DepthGuard(int& d) : d(d) { ++d; }
+        ~DepthGuard() { --d; }
+    };
+
+    /// 深すぎる入れ子: 字下げ ind 以上の行を読み飛ばす（設定にそこまでの入れ子は無い）
+    Value tooDeep(int ind) {
+        if (errors) errors->push_back("front matter: nesting too deep");
+        ++pos;
+        while (pos < lines.size() && (lines[pos].blank || lines[pos].indent >= ind)) ++pos;
+        return Value();
+    }
 
     void skipBlank() { while (pos < lines.size() && lines[pos].blank) ++pos; }
 
@@ -395,6 +411,8 @@ struct BlockParser {
     }
 
     Value mapping(int ind) {
+        DepthGuard guard(depth);
+        if (depth > kMaxDepth) return tooDeep(ind);
         Value v = Value::makeMap();
         for (;;) {
             skipBlank();
@@ -457,6 +475,8 @@ struct BlockParser {
     }
 
     Value seq(int ind) {
+        DepthGuard guard(depth);
+        if (depth > kMaxDepth) return tooDeep(ind);
         Value v = Value::makeList();
         for (;;) {
             skipBlank();

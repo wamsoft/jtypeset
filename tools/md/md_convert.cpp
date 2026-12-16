@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <iterator>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -430,6 +431,10 @@ struct Converter::Impl {
     WrapMode wrap = WrapMode::Mixed;
     KinsokuLevel kinsoku = KinsokuLevel::Strict;
     int footnoteDepth = 0;
+    /// 脚注を展開した回数（参照のたびに本文を組むので、同じ脚注を大量に参照したり脚注の中で脚注を参照したりすると
+    /// 指数的に増える。文書全体で上限を設ける）
+    int footnoteCount = 0;
+    static constexpr int kMaxFootnotes = 10000;
     std::map<std::string, int> slugCount;   ///< 見出しの slug の重複（2 つ目から -1, -2 …）
 
     TextStyle textStyle(const std::vector<std::string>& family, double size) const {
@@ -445,7 +450,39 @@ struct Converter::Impl {
     static bool isNetworkPath(const std::string& p) {
         if (p.size() < 2) return false;
         const bool sep0 = p[0] == '\\' || p[0] == '/', sep1 = p[1] == '\\' || p[1] == '/';
-        return sep0 && sep1;
+        if (sep0 && sep1) return true;
+        // Windows のリンクの行き先の NT 形式（\??\UNC\host\share）
+        if (p.size() >= 8 && p.compare(0, 4, "\\??\\") == 0) {
+            std::string u = p.substr(4, 4);
+            for (char& c : u) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            return u == "UNC\\";
+        }
+        return false;
+    }
+
+    /// パスの途中か末尾のシンボリックリンクがネットワークを指すか（字面の確認をリンクですり抜けさせない）。
+    /// 各部分を前から順に見て、リンクなら行き先を字面で確かめてから辿る。ネットワークの行き先には触れない
+    static bool linksToNetwork(const std::string& path) {
+        fs::path cur = u8path(path).lexically_normal();
+        for (int hop = 0; hop < 32; ++hop) {
+            fs::path prefix;
+            bool relinked = false;
+            for (auto it = cur.begin(); it != cur.end(); ++it) {
+                prefix /= *it;
+                std::error_code ec;
+                if (!fs::is_symlink(fs::symlink_status(prefix, ec))) continue;
+                const fs::path target = fs::read_symlink(prefix, ec);
+                if (ec) return false;
+                if (isNetworkPath(pathString(target))) return true;
+                fs::path next = target.is_absolute() ? target : prefix.parent_path() / target;
+                for (auto rest = std::next(it); rest != cur.end(); ++rest) next /= *rest;
+                cur = next.lexically_normal();
+                relinked = true;
+                break;
+            }
+            if (!relinked) return false;
+        }
+        return true;   // リンクが多すぎる（循環）
     }
 
     /// 開いてよいパスか（存在・通常のファイル・大きさ）。ネットワークのパスは文書のフォルダの中だけ（文書自体が共有に
@@ -458,6 +495,7 @@ struct Converter::Impl {
             const std::string b = pathString(base), q = pathString(p);
             if (!isNetworkPath(b) || q.compare(0, b.size(), b) != 0) return false;
         }
+        if (!safety.allowNetworkPaths && linksToNetwork(path)) return false;
         std::error_code ec;
         const fs::path p = u8path(path);
         if (safety.maxFileBytes == 0 && safety.allowNetworkPaths) return fs::exists(p, ec) && !fs::is_directory(p, ec);   // 既定（制限なし）はフォルダ以外なら通す
@@ -711,6 +749,7 @@ struct Converter::Impl {
     // ---- 文書 ----
 
     void convert(const std::string& text) {
+        footnoteCount = 0;
         doc = parseMarkdown(text);
         if (doc.hasFrontMatter) {
             std::vector<std::string> errs;
@@ -1375,6 +1414,10 @@ struct Converter::Impl {
 
     void footnoteRef(InlineState& s, const TextStyle& base, const Node& def) {
         if (footnoteDepth > 4) return;   // 脚注の中の脚注が循環しても止める
+        if (++footnoteCount > kMaxFootnotes) {
+            if (footnoteCount == kMaxFootnotes + 1) warnings.push_back("too many footnote references (the rest are dropped)");
+            return;
+        }
         ++footnoteDepth;
         inl::Paragraph note = footnoteParagraph(def);
         --footnoteDepth;
