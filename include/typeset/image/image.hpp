@@ -9,7 +9,7 @@
 /**
  * image — 画像の読み込みとエンコード
  *
- * 読み込みは stb_image（PNG / JPEG / GIF / BMP …）。JPEG は元のバイト列を保持して
+ * 読み込みは stb_image（PNG / JPEG / BMP。GIF は脆弱性のため外している）。JPEG は元のバイト列を保持して
  * PDF へ素通し（DCTDecode）できるようにする。PNG エンコードは SVG の data URI と
  * ラスタ backend の出力で共用する。
  */

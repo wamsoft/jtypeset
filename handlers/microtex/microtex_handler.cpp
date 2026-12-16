@@ -78,7 +78,7 @@ std::u16string fromWide(const std::wstring& s) {
 
 /// ハンドラ全体で共有する状態（MicroTeX の Font::create は static なので、ここから引く）
 struct Context {
-    font::FontSet* fonts = nullptr;
+    font::FontSet* fonts = nullptr;                 ///< 呼び出しの間だけ、そのハンドラの FontSet を指す（外では nullptr）
     std::string textFamily, sansFamily;
     std::map<std::string, std::string> fileKeys;    ///< ファイルパス → FontSet のキー
     std::vector<std::shared_ptr<glyphware::Face>> usedFaces;
@@ -91,6 +91,21 @@ Context& ctx() {
     static Context c;
     return c;
 }
+
+/// 呼び出しの間だけ、共有の状態をそのハンドラの FontSet に向ける。ハンドラは複数（Converter ごと）ありうるので、
+/// 作ったときの FontSet を残しておくと、その Converter が消えたあとで別のハンドラが使ってしまう。
+/// MicroTeX が読んだ数式フォントのキーは前の FontSet にしか無いので、この FontSet にも読ませる
+struct UseFonts {
+    Context& c;
+    UseFonts(Context& cx, font::FontSet& fonts, const std::string& text, const std::string& sans) : c(cx) {
+        c.fonts = &fonts;
+        c.textFamily = text;
+        c.sansFamily = sans;
+        for (const auto& [file, key] : c.fileKeys)
+            if (!fonts.has(key)) fonts.loadFile(file, key);
+    }
+    ~UseFonts() { c.fonts = nullptr; }
+};
 
 } // namespace
 
@@ -393,9 +408,7 @@ obj::ObjectHandler makeMicroTexHandler(font::FontSet& fonts, MicroTexOptions opt
     {
         Context& c = ctx();
         std::lock_guard<std::mutex> lock(c.mutex);
-        c.fonts = &fonts;
-        c.textFamily = options.textFamily;
-        c.sansFamily = options.sansFamily;
+        UseFonts use(c, fonts, options.textFamily, options.sansFamily);
         if (!c.initialized) {
             std::string res = options.resDir;
 #ifdef TYPESET_MICROTEX_RES_DIR
@@ -410,9 +423,10 @@ obj::ObjectHandler makeMicroTexHandler(font::FontSet& fonts, MicroTexOptions opt
         }
     }
 
-    return [](const obj::ObjectRequest& req) -> obj::ObjectResult {
+    return [fs = &fonts, text = options.textFamily, sans = options.sansFamily](const obj::ObjectRequest& req) -> obj::ObjectResult {
         Context& c = ctx();
         std::lock_guard<std::mutex> lock(c.mutex);
+        UseFonts use(c, *fs, text, sans);
         obj::ObjectResult res;
         if (!c.initialized) {
             res.error = c.initError.empty() ? "MicroTeX not initialized" : c.initError;

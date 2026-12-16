@@ -27,8 +27,8 @@ option(TYPESET_TOOLS_HIGHLIGHT "Highlight code blocks with Lexilla (downloads Le
 if(TYPESET_TOOLS_HIGHLIGHT)
     include(FetchContent)
     FetchContent_Declare(lexilla
-        URL https://github.com/ScintillaOrg/lexilla/archive/refs/tags/rel-5-4-6.tar.gz
-        URL_HASH SHA256=44ccf9a8db60c9d7e9e16472b3f3c74dedfe8bf2acd2340db673ae81ea72b990
+        URL https://github.com/ScintillaOrg/lexilla/archive/refs/tags/rel-5-6-0.tar.gz
+        URL_HASH SHA256=099bfbe1da11d4d9380a783eb1b2b1b820635a00743090d0ed806078718cde68
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
         SOURCE_SUBDIR "cmake-not-used")
     FetchContent_MakeAvailable(lexilla)
@@ -42,6 +42,8 @@ if(TYPESET_TOOLS_HIGHLIGHT)
         PUBLIC ${lexilla_SOURCE_DIR}/include ${SCINTILLA_INCLUDE_DIR}
         PRIVATE ${lexilla_SOURCE_DIR}/lexlib)
     target_compile_features(lexilla_core PUBLIC cxx_std_17)
+    # Lexilla 5.5 以降は中で C++20 を使う（string_view::starts_with など）。使う側（ヘッダ）は C++17 のままでよい
+    set_target_properties(lexilla_core PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     if(MSVC)
         target_compile_options(lexilla_core PRIVATE /W0 /utf-8)
         target_compile_definitions(lexilla_core PRIVATE _CRT_SECURE_NO_DEPRECATE)

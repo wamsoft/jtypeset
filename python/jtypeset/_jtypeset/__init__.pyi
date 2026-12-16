@@ -2481,7 +2481,7 @@ def layout_paragraph(fonts: FontSet, paragraph: Paragraph, writing_mode: Writing
     """
 def load_image(path: str) -> Image:
     """
-    PNG / JPEG / BMP / GIF を読む
+    PNG / JPEG / BMP を読む（GIF は脆弱性のため読まない）
     """
 def measure_text(fonts: FontSet, text: str, style: TextStyle, writing_mode: WritingMode = ...) -> TextMetrics:
     """

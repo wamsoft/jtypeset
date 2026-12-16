@@ -539,3 +539,35 @@ TEST_CASE("md: 深い入れ子でスタックを溢れさせない") {
         CHECK(has(conv.warnings(), "too many footnote references (the rest are dropped)"));
     }
 }
+
+TEST_CASE("md: 数式のハンドラは、別の Converter が消えたあとも自分のフォントを使う") {
+    // MicroTeX の状態は共有（static）。後から作った Converter の FontSet を指したまま、それが消えると、
+    // 先の Converter で数式を組むときに消えた FontSet を使っていた
+    auto errors = [](const Converter& c) {
+        int n = 0;
+        for (const std::string& w : c.warnings()) n += w.find("MicroTeX") != std::string::npos;
+        return n;
+    };
+    Converter a;
+    a.convert("$$x^2$$\n");
+    if (!a.registry()) return;   // 数式のハンドラが無いビルド
+    a.layout();
+    {
+        Converter b;
+        b.convert("$$y^2 + \\text{b}$$\n");
+        b.layout();
+    }
+    a.convert("$$\\frac{a}{b} + \\text{after}$$\n");
+    const auto pages = a.layout();
+    CHECK(!pages.empty());
+    CHECK(errors(a) == 0);
+}
+
+TEST_CASE("md: reachesNetwork") {
+    CHECK(reachesNetwork("\\\\host\\share\\a.md"));
+    CHECK(reachesNetwork("//host/share/a.md"));
+    CHECK(reachesNetwork("\\??\\UNC\\host\\share"));
+    CHECK_FALSE(reachesNetwork("tests/test_md.cpp"));
+    CHECK_FALSE(reachesNetwork("no/such/file.md"));
+    CHECK_FALSE(reachesNetwork(""));
+}

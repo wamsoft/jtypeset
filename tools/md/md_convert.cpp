@@ -404,6 +404,45 @@ std::string headingSlug(const std::u16string& text) {
     return text::utf16ToUtf8(out);
 }
 
+/// ネットワークのパスか（UNC・\\?\UNC・//host）。ファイルシステムに触らずに字面で見る
+bool isNetworkPath(const std::string& p) {
+    if (p.size() < 2) return false;
+    const bool sep0 = p[0] == '\\' || p[0] == '/', sep1 = p[1] == '\\' || p[1] == '/';
+    if (sep0 && sep1) return true;
+    // Windows のリンクの行き先の NT 形式（\??\UNC\host\share）
+    if (p.size() >= 8 && p.compare(0, 4, "\\??\\") == 0) {
+        std::string u = p.substr(4, 4);
+        for (char& c : u) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        return u == "UNC\\";
+    }
+    return false;
+}
+
+/// パスの途中か末尾のシンボリックリンクがネットワークを指すか（字面の確認をリンクですり抜けさせない）。
+/// 各部分を前から順に見て、リンクなら行き先を字面で確かめてから辿る。ネットワークの行き先には触れない
+bool linksToNetwork(const std::string& path) {
+    fs::path cur = u8path(path).lexically_normal();
+    for (int hop = 0; hop < 32; ++hop) {
+        fs::path prefix;
+        bool relinked = false;
+        for (auto it = cur.begin(); it != cur.end(); ++it) {
+            prefix /= *it;
+            std::error_code ec;
+            if (!fs::is_symlink(fs::symlink_status(prefix, ec))) continue;
+            const fs::path target = fs::read_symlink(prefix, ec);
+            if (ec) return false;
+            if (isNetworkPath(pathString(target))) return true;
+            fs::path next = target.is_absolute() ? target : prefix.parent_path() / target;
+            for (auto rest = std::next(it); rest != cur.end(); ++rest) next /= *rest;
+            cur = next.lexically_normal();
+            relinked = true;
+            break;
+        }
+        if (!relinked) return false;
+    }
+    return true;   // リンクが多すぎる（循環）
+}
+
 } // namespace
 
 // ------------------------------------------------------------------------------
@@ -445,45 +484,6 @@ struct Converter::Impl {
     }
 
     // ---- ファイル（Safety の制限をここで掛ける）----
-
-    /// ネットワークのパスか（UNC・\\?\UNC・//host）。ファイルシステムに触らずに字面で見る
-    static bool isNetworkPath(const std::string& p) {
-        if (p.size() < 2) return false;
-        const bool sep0 = p[0] == '\\' || p[0] == '/', sep1 = p[1] == '\\' || p[1] == '/';
-        if (sep0 && sep1) return true;
-        // Windows のリンクの行き先の NT 形式（\??\UNC\host\share）
-        if (p.size() >= 8 && p.compare(0, 4, "\\??\\") == 0) {
-            std::string u = p.substr(4, 4);
-            for (char& c : u) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-            return u == "UNC\\";
-        }
-        return false;
-    }
-
-    /// パスの途中か末尾のシンボリックリンクがネットワークを指すか（字面の確認をリンクですり抜けさせない）。
-    /// 各部分を前から順に見て、リンクなら行き先を字面で確かめてから辿る。ネットワークの行き先には触れない
-    static bool linksToNetwork(const std::string& path) {
-        fs::path cur = u8path(path).lexically_normal();
-        for (int hop = 0; hop < 32; ++hop) {
-            fs::path prefix;
-            bool relinked = false;
-            for (auto it = cur.begin(); it != cur.end(); ++it) {
-                prefix /= *it;
-                std::error_code ec;
-                if (!fs::is_symlink(fs::symlink_status(prefix, ec))) continue;
-                const fs::path target = fs::read_symlink(prefix, ec);
-                if (ec) return false;
-                if (isNetworkPath(pathString(target))) return true;
-                fs::path next = target.is_absolute() ? target : prefix.parent_path() / target;
-                for (auto rest = std::next(it); rest != cur.end(); ++rest) next /= *rest;
-                cur = next.lexically_normal();
-                relinked = true;
-                break;
-            }
-            if (!relinked) return false;
-        }
-        return true;   // リンクが多すぎる（循環）
-    }
 
     /// 開いてよいパスか（存在・通常のファイル・大きさ）。ネットワークのパスは文書のフォルダの中だけ（文書自体が共有に
     /// あるとき）。存在を確かめる前に字面で弾くので、弾いたパスにはファイルシステムで触れない
@@ -690,7 +690,7 @@ struct Converter::Impl {
             handlers::MicroTexOptions mo;
             const Value* rd = m.get("res_dir");
             if (rd) mo.resDir = rd->asString();
-            if (!safety.allowNetworkPaths && isNetworkPath(mo.resDir)) {
+            if (!safety.allowNetworkPaths && !mo.resDir.empty() && (isNetworkPath(mo.resDir) || linksToNetwork(mo.resDir))) {
                 warnings.push_back("math.res_dir on the network is ignored: " + mo.resDir);
                 mo.resDir.clear();
             }
@@ -1639,6 +1639,10 @@ Safety Safety::untrusted() {
     s.maxFileBytes = 256ull << 20;
     s.maxImagePixels = 64ull << 20;
     return s;
+}
+
+bool reachesNetwork(const std::string& path) {
+    return isNetworkPath(path) || linksToNetwork(path);
 }
 
 Converter::Converter(Options options, std::string baseDir, Value overrides, Safety safety)

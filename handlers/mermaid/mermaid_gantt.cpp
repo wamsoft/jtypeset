@@ -18,6 +18,7 @@
  * 時間軸の目盛りの間隔は範囲から選び、axisFormat（strftime 風）で書く。
  */
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -52,6 +53,12 @@ void civilFromDays(long long z, int& y, int& m, int& d) {
 }
 
 /// 0 = 日曜
+/// 図の範囲（日）の上限。これより長い期間や範囲は受け付けない（目盛りを並べるのが終わらなくなる。
+/// stod は inf・nan・1e300 も読むので、有限で常識的な大きさかを見る）
+constexpr double kMaxSpanDays = 365.25 * 1000.0;
+
+bool saneDays(double d) { return std::isfinite(d) && std::fabs(d) <= kMaxSpanDays * 100.0; }
+
 int weekday(double days) {
     const long long z = static_cast<long long>(std::floor(days));
     return static_cast<int>(((z + 4) % 7 + 7) % 7);
@@ -64,7 +71,7 @@ bool parseDateWith(const std::u16string& text, const std::u16string& fmt, double
         try {
             const double v = std::stod(text::utf16ToUtf8(t));
             out = (fmt == u"X" ? v : v / 1000.0) / 86400.0;
-            return true;
+            return saneDays(out);
         } catch (...) {
             return false;
         }
@@ -132,7 +139,7 @@ bool parseDuration(const std::u16string& text, double& days, bool& dayUnit) {
     else if (unit == "d") { days = v; dayUnit = true; }
     else if (unit == "w") { days = v * 7.0; dayUnit = true; }
     else return false;
-    return true;
+    return std::isfinite(days) && std::fabs(days) <= kMaxSpanDays;
 }
 
 struct RawTask {
@@ -350,6 +357,21 @@ bool parseGantt(const std::u16string& src, GanttChart& out, std::string& error) 
             error = lineError(raws[k].line, "cannot resolve task dates (circular after / until?)");
             return false;
         }
+    // 図全体の範囲（期間の積み重ねや after で長くなる）
+    double lo = 0.0, hi = 0.0;
+    for (size_t k = 0; k < n; ++k) {
+        const GanttTask& t = out.tasks[k];
+        if (!saneDays(t.start) || !saneDays(t.end)) {
+            error = lineError(raws[k].line, "date out of range");
+            return false;
+        }
+        lo = k == 0 ? std::min(t.start, t.end) : std::min({lo, t.start, t.end});
+        hi = k == 0 ? std::max(t.start, t.end) : std::max({hi, t.start, t.end});
+    }
+    if (hi - lo > kMaxSpanDays) {
+        error = "gantt: the chart spans more than 1000 years";
+        return false;
+    }
     // 1 項目のタスクだけで日付が無いときの 0 日目は、最初の日付つきのタスクに合わせる…ことはせず、そのまま
     return true;
 }
