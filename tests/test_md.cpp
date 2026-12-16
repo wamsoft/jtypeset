@@ -1,6 +1,8 @@
 // tools/md（Markdown → Flow の変換器）のテスト。フォントは data/ から読む（無ければ組版を伴うテストは飛ばす）
 #include <doctest/doctest.h>
 
+#include <filesystem>
+#include <fstream>
 #include <variant>
 
 #include "md_convert.hpp"
@@ -11,6 +13,7 @@
 
 using namespace typeset;
 using namespace typeset::md;
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -437,6 +440,42 @@ TEST_CASE("md: 信頼できない文書の制限（Safety::untrusted）") {
         conv.convert("![a](data)\n");
         CHECK(has(conv.warnings(), "image not found: data"));
     }
+    // 文書のフォルダの中のシンボリックリンクがネットワークの書き方の行き先を指すなら開かない（字面の確認をリンクで
+    // すり抜けさせない）。行き先は実在するローカルの画像をネットワークの書き方（Windows は \\?\C:\…、POSIX は //…）で
+    // 指したもので、確認が無ければ読めてしまう。リンクを作れない（Windows で権限が無い）ときは確かめない
+    {
+        const fs::path dir = fs::absolute(fs::temp_directory_path() / "typeset_md_symlink_test");
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir / "real", ec);
+        static const unsigned char png[] = {137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 100, 96, 248, 95, 15, 0, 2, 135, 1, 128, 235, 71, 186, 146, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130};
+        {
+            std::ofstream f(dir / "real" / "b.png", std::ios::binary);
+            f.write(reinterpret_cast<const char*>(png), sizeof(png));
+        }
+#ifdef _WIN32
+        const std::string netDir = "\\\\?\\" + (dir / "real").string();
+#else
+        const std::string netDir = "/" + (dir / "real").string();
+#endif
+        fs::create_symlink(netDir + "/b.png", dir / "a.png", ec);
+        const bool fileLink = !ec;
+        fs::create_directory_symlink(netDir, dir / "net", ec);
+        const bool dirLink = !ec;
+        {
+            Converter conv(Options{}, dir.u8string(), Value::makeMap(), Safety::untrusted());
+            conv.convert("![a](a.png)\n\n![b](net/b.png)\n\n![c](real/b.png)\n");
+            if (fileLink) CHECK(has(conv.warnings(), "image not found: a.png"));
+            if (dirLink) CHECK(has(conv.warnings(), "image not found: net/b.png"));
+            CHECK_FALSE(has(conv.warnings(), "image not found: real/b.png"));
+        }
+        {
+            Converter conv(Options{}, dir.u8string());   // 既定（制限なし）ならリンクを辿って読める
+            conv.convert("![a](a.png)\n");
+            if (fileLink) CHECK_FALSE(has(conv.warnings(), "image not found: a.png"));
+        }
+        fs::remove_all(dir, ec);
+    }
     // 既定（制限なし）でもフォルダは読まない（libstdc++ はフォルダを開けて、読むと例外を投げる）
     {
         Converter conv;
@@ -447,6 +486,11 @@ TEST_CASE("md: 信頼できない文書の制限（Safety::untrusted）") {
 
 TEST_CASE("md: 深い入れ子でスタックを溢れさせない") {
     if (!haveFonts()) return;
+    auto has = [](const std::vector<std::string>& ws, const std::string& s) {
+        for (const std::string& w : ws)
+            if (w.find(s) != std::string::npos) return true;
+        return false;
+    };
     // 引用を 2 万重ね（木は上限の深さで平らになる）
     {
         std::string md(20000, '>');
@@ -461,5 +505,37 @@ TEST_CASE("md: 深い入れ子でスタックを溢れさせない") {
         Converter conv;
         conv.convert(md);
         CHECK(conv.flow().blocks.size() >= 1);
+    }
+    // front matter のブロックの列（"- - - …"）を 2 万重ね、字下げの key: を 5 千重ね
+    {
+        std::string md = "---\nfonts:\n  ";
+        for (int i = 0; i < 20000; ++i) md += "- ";
+        md += "a\n---\n# a\n";
+        Converter conv;
+        conv.convert(md);
+        CHECK(conv.flow().blocks.size() >= 1);
+        CHECK(has(conv.warnings(), "front matter: nesting too deep"));
+    }
+    {
+        std::string md = "---\n";
+        for (int i = 0; i < 5000; ++i) md += std::string(static_cast<size_t>(i), ' ') + "k:\n";
+        md += "---\n# a\n";
+        Converter conv;
+        conv.convert(md);
+        CHECK(conv.flow().blocks.size() >= 1);
+        CHECK(has(conv.warnings(), "front matter: nesting too deep"));
+    }
+    // 脚注の展開が指数的に増えない（同じ脚注を大量に参照し、脚注の中でさらに脚注を参照する）
+    {
+        std::string md = "# fn\n\n";
+        for (int i = 0; i < 200; ++i) md += "[^a] ";
+        md += "\n\n[^a]: ";
+        for (int i = 0; i < 50; ++i) md += "[^b] ";
+        md += "\n[^b]: ";
+        for (int i = 0; i < 50; ++i) md += "[^c] ";
+        md += "\n[^c]: x\n";
+        Converter conv;
+        conv.convert(md);
+        CHECK(has(conv.warnings(), "too many footnote references (the rest are dropped)"));
     }
 }
