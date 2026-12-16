@@ -42,6 +42,8 @@ if(TYPESET_TOOLS_HIGHLIGHT)
         PUBLIC ${lexilla_SOURCE_DIR}/include ${SCINTILLA_INCLUDE_DIR}
         PRIVATE ${lexilla_SOURCE_DIR}/lexlib)
     target_compile_features(lexilla_core PUBLIC cxx_std_17)
+    # Lexilla 5.5 以降は中で C++20 を使う（string_view::starts_with など）。使う側（ヘッダ）は C++17 のままでよい
+    set_target_properties(lexilla_core PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     if(MSVC)
         target_compile_options(lexilla_core PRIVATE /W0 /utf-8)
         target_compile_definitions(lexilla_core PRIVATE _CRT_SECURE_NO_DEPRECATE)
