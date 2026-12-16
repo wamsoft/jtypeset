@@ -41,6 +41,9 @@ wheel は Windows (x64) / Linux (manylinux_2_28 x86_64) / macOS (Apple Silicon�
 - ゲーム向けの[タグ記法](tags.md)（`<b>` `<ruby>` `<color>` `<outline>` `<link>` …）と、リンク・ヒットテスト・キャレット・
   段階表示のための取り出し口
 - PDF はフォントをサブセットで埋め込み、埋め込み許可（fsType）を確認。SVG と PNG も同じ組版結果。カラー絵文字も 3 つで同じ色
+- mermaid の図（flowchart / sequence / pie / state / class / er / gantt）をブラウザなしで組む
+- ビューワー向け（C++）: ページに分けずに 1 本で組む連続モード、見えている所だけの描画、点 → 文字・選択とコピー・検索・
+  文書内リンク、幅を変えたときの範囲だけの組み直し。信頼できない Markdown を開くための制限（`md::Safety`）
 
 ## 出力例
 

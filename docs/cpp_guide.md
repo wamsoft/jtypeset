@@ -53,11 +53,16 @@ pdf.save("out.pdf");
 | `typeset::inl`（タグ記法） | `parseTaggedText()` `stripTags()`（tag_parser.hpp） | richtext 互換のタグ付きテキスト → `Paragraph` ＋ リンク・マーカー・プレースホルダ |
 | `typeset::inl`（取り出し口） | `charBoxes()` `rectsFor()` `placeholderRects()` `hitTest()` `caretRect()` `measureText()`、`emitParagraph(..., maxChars)` | 組んだあとの問い合わせ。文字の箱、文字範囲 → 矩形（リンク・選択）、プレースホルダの位置、点 → 文字、キャレット、1 行計測。`maxChars` で組み直さずに途中まで描く（段階表示） |
 | `typeset::block` | `Flow`、`ParagraphBlock` `HeadingBlock` `RuleBlock` `SpacerBlock` `LabeledBlock` `SectionBlock` `ImageBlock` `TableBlock` `ListBlock` `TocBlock` `IndexBlock` `ObjectBlock`、`BlockStyle` | ブロックの列と改ページ制御（orphans / widows / keepWithNext / keepTogether / spanColumns） |
-| `typeset::page` | `PageMaster` `PageSequence` `Margins` `RunningText` `Region`、`FlowLayouter` `FlowLayoutOptions`、`Page` | 判型・段・柱・ノンブル。Flow をページ列へ流し込み、採番・相互参照・目次・索引・脚注を多パスで解く |
-| `typeset::dl` | `DisplayList`、`GlyphRun` `PathItem` `RectItem` `ImageItem` `Group` `Bookmark`、`glyphMatrix()` | レイアウトと backend の分割線。グリフ変形は 1 箇所 |
+| `typeset::inl`（組み直し） | `ShapeCache`、`ParagraphLayouter::setShapeCache()` | 行長に依存しないシェイピングと Box / Glue / Penalty 列を使い回す（幅を変えた組み直しが速くなる） |
+| `typeset::page` | `PageMaster` `PageSequence` `Margins` `RunningText` `Region`、`FlowLayouter` `FlowLayoutOptions`、`Page` `PlacedParagraph` | 判型・段・柱・ノンブル。Flow をページ列へ流し込み、採番・相互参照・目次・索引・脚注を多パスで解く。描いた段落は `Page::paragraphs` に残る（あとで文字を引くため） |
+| `typeset::page`（連続モード） | `FlowLayouter::layoutContinuous()`、`ContinuousDocument` `BlockResult` `ContinuousOptions` `ContinuousHeading` `Anchor` | ページに分けず 1 本に組み、ブロックごとの表示リストで返す（ビューワー用）。範囲だけの組み直し |
+| `typeset::dl` | `DisplayList`、`GlyphRun` `PathItem` `RectItem` `ImageItem` `Group` `Bookmark`、`glyphMatrix()`、`conservativeBounds()` `BandIndex` | レイアウトと backend の分割線。グリフ変形は 1 箇所。要素の外接矩形と縦の帯の索引（間引き描画） |
+| `typeset::view` | `DocumentIndex` `renderRows()`、`hitText()` `selectionRects()` `selectedText()` `linkAt()` `anchorPosition()` `findText()` `ScrollAnchor` | 連続モードの文書を場所で引いて見える行だけ描く。点 → 文字・選択・コピー・リンク・検索・組み直しの前後の位置の控え |
 | `typeset::backend` | `RasterRenderer` `PdfWriter` `SvgWriter` | 表示リストの描画。PDF は Identity-H・サブセット・Flate・しおり・fsType 判定。ラスタは `RasterOptions::antialias = false` でカバレッジを 2 値化できる（小サイズのゲーム用途。C++ のみ） |
 | `typeset::image` | `Image`、`loadFile()` `encodePng()` | 画像の読み込み（stb_image）と PNG 出力 |
 | `typeset::obj` | `ObjectRegistry` `ObjectRequest` `ObjectResult`、`importSvg()` | 外部オブジェクト（数式・グラフ）の差し込み口。関数／外部コマンドのハンドラ、SVG サブセット読み込み |
+| `typeset::handlers` | `makeMicroTexHandler()`（`handlers/microtex`）、mermaid（`handlers/mermaid`） | 外部オブジェクトのハンドラの実装。LaTeX 数式（MicroTeX）と mermaid の図（flowchart / sequence / pie / state / class / er / gantt）。どちらも任意のターゲット |
+| `typeset::md`（`tools/md`） | `Converter` `Options` `Safety` `SourceRange`、`reachesNetwork()` | Markdown（md4c）→ Flow。Python 版 `jtypeset.md` と同じ記法・設定。ライブラリ本体とは別のターゲット `typeset_md` |
 
 ## 座標と単位の約束
 
@@ -170,13 +175,72 @@ const inl::TagParseResult r = inl::parseTaggedText(u"<ruby text=\"わがはい\"
 // r.paragraph をそのまま組む。r.links / r.markers / r.placeholders / r.errors も返る
 ```
 
+## ビューワー向け: 連続モードと view
+
+画面でスクロールして読むものは、ページに分けずに 1 本で組む**連続モード**を使う。結果は最上位のブロックごとの表示リストで、
+ブロックは文書の縦位置（`top`）の順に隙間なく並ぶ。見出しの番号・図表番号・`{ref:}`・目次は 1 パスで決まる
+（目次にページ番号は無く、索引は置かない）。脚注は文末か節末にまとめる（`ContinuousOptions::notes`）。横組みだけ。
+
+```cpp
+#include "typeset/page/flow_layouter.hpp"
+#include "typeset/view/document_view.hpp"
+#include "typeset/view/document_text.hpp"
+
+page::FlowLayouter layouter(fonts);
+layouter.setShapeCache(std::make_shared<inl::ShapeCache>());     // 幅を変えた組み直しで使い回す
+
+page::PageMaster master;                                         // 幅と左右・上下の余白だけを使う
+master.size = {600.0f, 0.0f};
+page::ContinuousDocument doc = layouter.layoutContinuous(flow, master);
+
+view::DocumentIndex index(doc);                                  // ブロックの二分探索＋ブロック内の帯
+backend::RasterRenderer renderer;
+std::vector<uint32_t> tile(width * 256, 0xFFFFFFFFu);            // 背景は先に塗っておく
+view::renderRows(renderer, index, scale, 0.0f, scrollPx, tile.data(), width, 256, width);   // 見えている行だけ描く
+
+auto pos = view::hitText(doc, Point{x, y});                       // 点 → 文字（文書座標 pt）
+std::u16string text = view::selectedText(doc, a, b);             // 段落は改行、表は TSV
+auto link = view::linkAt(doc, Point{x, y});                       // InlineRun::link を持つ文字の上なら href
+auto y = view::anchorPosition(doc, "heading:3");                 // 文書内リンクの行き先（BlockStyle::label、見出し、脚注）
+auto hits = view::findText(doc, u"組版");
+```
+
+窓の幅を変えたときは、見えている所からブロックの範囲だけ組み直せる（`ContinuousOptions::firstBlock` / `endBlock` と
+`resumeFrom` に前の結果。各ブロックの `BlockResult::resume` が採番の状態を持つ）。組み直しの前後で同じ行を見せるには、
+組み直す前に `view::scrollAnchorAt(doc, top)` で控え、組み直したあとで `view::resolveScrollAnchor()` で新しい上端を得る。
+
+`renderRows` はブロックを自分の上端を 0 行目とする座標で描き、`RasterRenderer::render` の `deviceTop` で描く行を動かす。
+同じ倍率なら、行をどう分けて描いても（タイルの切り方によらず）結果のピクセルは同じになる。
+
+## Markdown 変換器（C++、`typeset_md`）
+
+`tools/md/` の `typeset_md` は Python 版 `jtypeset.md` と同じ記法・front matter を C++ で読む（コマンドライン版は `md2pdf`。
+[Markdown → PDF の手引き](markdown.md) の §8）。
+
+```cpp
+#include "md_convert.hpp"   // target_link_libraries(... typeset_md)
+
+md::Converter conv(md::Options{}, "path/to/doc-folder", md::Value::makeMap(), md::Safety::untrusted());
+conv.convert(markdownUtf8);                        // Flow を作る（front matter も読む）
+std::vector<page::Page> pages = conv.layout();     // ページに組む（layoutContinuous で連続モード）
+for (const std::string& w : conv.warnings()) { /* 読めない画像・未対応の記法など */ }
+const auto& ranges = conv.sourceRanges();          // Flow のブロックごとの元の行範囲（エディタとの同期）
+```
+
+ダウンロードした文書など**信頼できない Markdown** を開くときは `md::Safety::untrusted()` を渡す。外部コマンドのハンドラ
+（`math.handler: command`）を使わない、文書のフォルダの外のネットワークのパス（UNC・シンボリックリンク経由も）を開かない、
+読むファイルの大きさと画像の画素数に上限を付ける。front matter からは変えられない。入れ子の深さ・脚注の展開回数・mermaid の
+図の大きさ・SVG の展開量などの上限は、Safety によらず常に掛かる。ビューワーで文書のリンク先を開く前には
+`md::reachesNetwork()` でネットワークに触れないかを確かめられる。
+
 ## 拡張点
 
 - **行の形**: `inl::LineShapeProvider::at(lineIndex, extraBlock)` を実装すると行ごとの行長・字下げを与えられる
   （回り込みの `page::RegionLineShape` がこれ。吹き出しなどの形もここで）
 - **外部オブジェクト**: `obj::ObjectRegistry::add()` に関数を登録すると、`inl::Paragraph::addObject()` /
   `block::ObjectBlock` から呼ばれ、返した箱（大きさ・ベースライン）で配置される。`addCommand()` なら外部コマンドの
-  標準出力（SVG）を読む。`handlers/microtex/` が MicroTeX（LaTeX 数式）をこの口でつないだ例
+  標準出力（SVG）を読む。`handlers/microtex/` が MicroTeX（LaTeX 数式）、`handlers/mermaid/` が mermaid の図を
+  この口でつないだ例
 - **出力先**: `dl::DisplayList` を受けて描くものを書けば backend が増える（`dl::Item` の variant を訪問する）
 
 ## サンプル

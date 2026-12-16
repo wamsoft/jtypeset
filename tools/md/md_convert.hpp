@@ -81,10 +81,6 @@ struct Options {
     std::vector<std::string> update(const Value& map);
 };
 
-/**
- * 変換器。convert() で Flow を作り、layout() でページにする。fonts / registry は Converter が持つので、
- * ページ（表示リスト）を描き終わるまで Converter を生かしておくこと
- */
 /// Flow のブロックに対応する入力の行範囲（0 始まりの半開区間。ビューワーの位置の対応付け・エディタとの同期に使う）
 struct SourceRange {
     int begin = -1;
@@ -110,6 +106,10 @@ struct Safety {
 /// ネットワークを指す。ネットワークの行き先にはファイルシステムで触れずに判定する（ビューワーで文書のリンクを開く前など）
 bool reachesNetwork(const std::string& path);
 
+/**
+ * 変換器。convert() で Flow を作り、layout() でページにする。fonts / registry は Converter が持つので、
+ * ページ（表示リスト）を描き終わるまで Converter を生かしておくこと
+ */
 class Converter {
 public:
     /// overrides は front matter より優先する設定（コマンドライン）。baseDir は画像・フォントの相対パスの基準
