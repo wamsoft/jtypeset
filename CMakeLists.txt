@@ -6,6 +6,11 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_compile_options("$<$<AND:$<CXX_COMPILER_ID:MSVC>,$<COMPILE_LANGUAGE:CXX>>:/Zc:__cplusplus>")
 endif()
 
+# MSVC の /showIncludes を英語に（Ninja のヘッダ依存の記録漏れ対策。cmake/msvc_english_output.cmake）
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/msvc_english_output.cmake)
+endif()
+
 # vcpkg: toolchain が渡されていなければ VCPKG_ROOT から補う（pip / scikit-build-core 経由のビルド用）
 if(NOT CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT} AND EXISTS "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake")
     set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "vcpkg toolchain")
@@ -32,6 +37,9 @@ if(TYPESET_BUILD_VIEWER)
 endif()
 
 project(typeset VERSION 0.2.0 LANGUAGES C CXX)
+if(COMMAND typeset_msvc_english_output)
+    typeset_msvc_english_output()
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
