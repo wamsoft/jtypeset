@@ -16,6 +16,9 @@ C++17 ライブラリです。Python パッケージ **jtypeset** から使え�
 想定している用途は台本・小説・技術文書・レポート、それにゲームのテキスト表示などのツール作りです。詳しい説明は
 **[ドキュメントサイト](https://wamsoft.github.io/jtypeset/)** にあります（Markdown → PDF の手引き、C++ / Python のリファレンス）。
 
+このライブラリで作ったアプリに、縦書き・見開き表示もできる Markdown ビューワー **[mdyomu](https://github.com/wamsoft/mdyomu)**
+（Windows / macOS / Linux）があります。連続モードと `view` の使い方の実例にもなっています。
+
 ## Python 版（jtypeset）の入手と使い方
 
 ```bash

@@ -212,6 +212,8 @@ auto hits = view::findText(doc, u"組版");
 `renderRows` はブロックを自分の上端を 0 行目とする座標で描き、`RasterRenderer::render` の `deviceTop` で描く行を動かす。
 同じ倍率なら、行をどう分けて描いても（タイルの切り方によらず）結果のピクセルは同じになる。
 
+これらを使ったビューワーの実例が [mdyomu](https://github.com/wamsoft/mdyomu) にある（SDL3。タイル描画・幅に合わせた組み直し・選択・検索・リンク・目次）。
+
 ## Markdown 変換器（C++、`typeset_md`）
 
 `tools/md/` の `typeset_md` は Python 版 `jtypeset.md` と同じ記法・front matter を C++ で読む（コマンドライン版は `md2pdf`。
