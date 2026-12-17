@@ -13,6 +13,7 @@ Python パッケージ **jtypeset** と、Markdown から日本語の PDF を作
 | C++ から使いたい、組み込みたい | [C++ ガイド](cpp_guide.md)、[C++ リファレンス](cpp/html/index.html) |
 | ソースからビルドしたい | [ビルド](build.md) |
 | 中の仕組みを知りたい | [技術解説](architecture.md) |
+| Markdown を画面で読みたい（縦書き・見開きも） | このライブラリで作ったビューワー [mdyomu](https://github.com/wamsoft/mdyomu) |
 
 ## インストール（Python）
 
