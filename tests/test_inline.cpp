@@ -136,6 +136,40 @@ TEST_CASE("item builder: punctuation body compression and kinsoku penalties") {
     CHECK(infPenalties >= 3);       // 「の後・」の前・。の前 ＋ 終端
 }
 
+TEST_CASE("item builder: a ligature of several characters gets a body for each of them") {
+    // Noto CJK の ccmp は "——" を 2 倍ダーシ 1 字（送り 2em のクラスタ）にする。
+    // 仮想ボディが 1em だと、後ろの 1em が次の文字に重なっていた
+    Fixture fx;
+    if (!fx.ok()) { MESSAGE("fonts not found; skipping"); return; }
+    inl::ParagraphLayouter layouter(fx.fonts);
+    auto boxOf = [](const inl::ParagraphFragment& frag, WritingMode wm, uint32_t ci) -> std::pair<Pt, Pt> {
+        for (const inl::CharBox& b : inl::charBoxes(frag, wm, 0))
+            if (b.charIndex == ci) return {b.inlineStart, b.inlineEnd};
+        return {-1.0f, -1.0f};
+    };
+    for (bool squeeze : {true, false}) {
+        inl::Paragraph para = inl::Paragraph::plain(u"そして\u2014\u2014終わり", fx.style(10.0f));
+        para.style.align = Align::Start;
+        para.style.spacing.punctuationSpacing = squeeze;
+        for (WritingMode wm : {WritingMode::HorizontalTb, WritingMode::VerticalRl}) {
+            const inl::ParagraphFragment frag = layouter.layout(para, wm, inl::ConstantLineShape(200.0f));
+            REQUIRE(frag.lines.size() == 1);
+            const auto dash = boxOf(frag, wm, 3);
+            const auto next = boxOf(frag, wm, 5);   // 終
+            REQUIRE(dash.first >= 0.0f);
+            REQUIRE(next.first >= 0.0f);
+            CHECK(next.first >= dash.second - 0.01f);   // 重ならない
+            if (wm == WritingMode::HorizontalTb) CHECK(next.first == doctest::Approx(50.0f));   // 3 字 + 2em
+        }
+    }
+    // 結合文字（か + 濁点 U+3099）はクラスタの単位が増えるだけで 1 字のまま
+    inl::Paragraph comb = inl::Paragraph::plain(u"か\u3099き", fx.style(10.0f));
+    comb.style.align = Align::Start;
+    const inl::ParagraphFragment frag = layouter.layout(comb, WritingMode::HorizontalTb, inl::ConstantLineShape(200.0f));
+    REQUIRE(frag.lines.size() == 1);
+    CHECK(boxOf(frag, WritingMode::HorizontalTb, 2).first == doctest::Approx(10.0f));
+}
+
 TEST_CASE("paragraph: vertical and horizontal lines are justified and kinsoku-free") {
     Fixture fx;
     if (!fx.ok()) { MESSAGE("fonts not found; skipping"); return; }

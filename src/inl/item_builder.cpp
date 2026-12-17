@@ -556,7 +556,11 @@ std::vector<LineItem> buildLineItems(const ShapedText& shaped,
         const bool proportional = c.styleIndex < ctx.styles->size() && (*ctx.styles)[c.styleIndex].hasProportionalFeature();
         float bodyEm = (opts.punctuationSpacing && !proportional) ? text::getBodyWidth(c.charClass) : 0.0f;
         if (!opts.punctuationSpacing && !proportional && text::isJapanese(c.charClass)) bodyEm = 1.0f;
-        Pt w = (bodyEm > 0.0f) ? bodyEm * em : c.advance;
+        // 1 つのクラスタが複数の文字を持つ（フォントの合字。"——" を 2 倍ダーシ 1 字にするなど）ときは、
+        // 仮想ボディも文字数分にする。結合文字や異体字セレクタで単位が増えるだけのクラスタは、
+        // 下の min でフォントの送り（1 字分）に戻る
+        const size_t units = c.charEnd > c.charStart ? c.charEnd - c.charStart : 1;
+        Pt w = (bodyEm > 0.0f) ? bodyEm * em * static_cast<float>(units) : c.advance;
         if (bodyEm > 0.0f && c.advance > 0.0f) w = std::min(w, c.advance);
         bodyWidths[ci] = w;
     }
