@@ -23,6 +23,9 @@ enum class CharOrientation : uint8_t {
  */
 CharOrientation getCharOrientation(char32_t cp);
 
+/// 対になる引用符の相方（‘ ↔ ’、“ ↔ ”）。それ以外は 0
+char32_t quotePartner(char32_t cp);
+
 } // namespace typeset::text
 
 #endif // TYPESET_TEXT_ORIENTATION_HPP
