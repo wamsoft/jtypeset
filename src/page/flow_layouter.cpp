@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <set>
 
 #include "typeset/text/utf.hpp"
@@ -133,6 +134,19 @@ void setRegionExtent(Region& r, Pt H) {
         break;
     }
 }
+
+/// 段の行頭側を d だけ削る（BlockStyle::startIndent）
+void insetRegionStart(Region& r, Pt d) {
+    if (isVertical(r.writingMode)) {
+        r.area.y += d;
+        r.area.h = std::max(0.0f, r.area.h - d);
+    } else {
+        r.area.x += d;
+        r.area.w = std::max(0.0f, r.area.w - d);
+    }
+}
+
+bool sameRect(const Rect& a, const Rect& b) { return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h; }
 
 /// 段の始端から d だけ削る
 void trimRegionStart(Region& r, Pt d) {
@@ -385,6 +399,30 @@ private:
     void newPage();
     void finishPage();
     bool nextRegion();          ///< 次の段へ。無ければ新しいページ（試行中はあふれ）
+
+    // 行頭側の字下げ（BlockStyle::startIndent）。置いているブロックの字下げぶん、いまの段の行頭側を削っておき、
+    // 段・ページを移ったら移った先の段を削り直す。ページを閉じる前（脚注・柱）と、ブロックを置き終えたら元に戻す。
+    // 段を作り直した（試行の巻き戻し）後は、削った形と違うので戻さない
+    Pt indent_ = 0.0f;
+    size_t insetIndex_ = SIZE_MAX;   ///< 削った段（regions_ の添字）。SIZE_MAX なら削っていない
+    Rect insetFrom_{}, insetTo_{};   ///< 削る前と後の段の形
+    void applyIndent() {
+        unapplyIndent();
+        if (indent_ <= 0.0f || pages_.empty() || regionIndex_ >= regions_.size()) return;
+        insetFrom_ = region().area;
+        insetRegionStart(region(), indent_);
+        insetTo_ = region().area;
+        insetIndex_ = regionIndex_;
+    }
+    void unapplyIndent() {
+        if (insetIndex_ < regions_.size() && sameRect(regions_[insetIndex_].area, insetTo_))
+            regions_[insetIndex_].area = insetFrom_;
+        insetIndex_ = SIZE_MAX;
+    }
+    void setIndent(Pt d) {
+        indent_ = d;
+        applyIndent();
+    }
     bool carryPendingToNextRegion();   ///< 次の段へ。keepWithNext の保留（見出し）があれば一緒に移す
     void advanceForBlock(Pt need, Pt spaceBefore);   ///< 図・式・表の先頭が入らなければ見出しごと次の段へ
     void ensureRegion();
@@ -519,10 +557,13 @@ void Flower::newPage() {
     pageItemStart_ = 0;
     pageStart_ = PageStart{curBlockIndex_, curParaIndex_, curCharStart_, curLabelPlaced_};
     pageNumbering_ = snapshotNumbering();
+    insetIndex_ = SIZE_MAX;   // 段は作り直した
+    applyIndent();            // 字下げしたブロックの続きなら新しい段も削る
 }
 
 void Flower::finishPage() {
     if (pages_.empty()) return;
+    unapplyIndent();   // 脚注・柱は段の元の幅で
     for (size_t ri = 0; ri < regions_.size(); ++ri) flushFootnotes(ri);
     if (opts_.drawGuides) drawGuides();
     if (master().header) layoutRunning(*master().header, true);
@@ -611,8 +652,10 @@ void Flower::advanceForBlock(Pt need, Pt spaceBefore) {
 }
 
 bool Flower::nextRegion() {
+    unapplyIndent();
     if (regionIndex_ + 1 < regions_.size()) {
         ++regionIndex_;
+        applyIndent();
         return true;
     }
     if (trial_) {
@@ -822,7 +865,11 @@ void Flower::placeBlock(const block::Block& blk, const PageStart* resume) {
         return;
     }
 
+    // 行頭側の字下げ: 置いている間だけ段の行頭側を削る（入れ子で呼ばれたら外側の字下げに戻す）
+    const Pt outerIndent = indent_;
+    setIndent(style->startIndent);
     placeContent(blk, *style, resume);
+    setIndent(outerIndent);
     if (aborted()) return;
 
     if (continuous()) {
@@ -967,7 +1014,7 @@ void Flower::placeList(const block::ListBlock& list, const PageStart* resume) {
         const Pt labelWidth = list.labelWidth > 0.0f ? list.labelWidth : em * 1.5f;
         std::u16string marker = list.marker == block::ListBlock::Marker::Bullet
                                     ? list.bullet
-                                    : toU16(i + 1) + list.numberSuffix;
+                                    : toU16(list.startNumber + i) + list.numberSuffix;
         inl::Paragraph label = inl::Paragraph::plain(marker, item.baseStyle());
         label.style.align = Align::Start;
         label.style.firstLineIndent = 0.0f;

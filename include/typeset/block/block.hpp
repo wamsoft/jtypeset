@@ -32,6 +32,9 @@ struct BlockStyle {
     BreakKind breakBefore = BreakKind::Auto;
     BreakKind breakAfter = BreakKind::Auto;
     bool spanColumns = false;   ///< 段抜き（全幅に置く。段組のときだけ意味がある）
+    /// 行頭側の字下げ（pt）。ブロック全体を段の行頭側から下げて置く（行の長さもそのぶん縮む。背景・罫線・表も下がる）。
+    /// 箇条書きの項目の中のコード・引用・表を、項目の本文の位置に揃えるときなど。段抜きのブロックには効かない
+    Pt startIndent = 0.0f;
 
     /// 相互参照のラベル。本文の `{ref:ラベル}` が番号（見出し・図・表）、`{page:ラベル}` がページ番号になる
     std::string label;
@@ -193,6 +196,7 @@ struct ListBlock {
     Marker marker = Marker::Bullet;
     std::u16string bullet = u"・";
     std::u16string numberSuffix = u".";     ///< Numbered のとき "1." の "."
+    int startNumber = 1;                    ///< Numbered の最初の項目の番号（途中で分けた続きは続きの番号から）
     Pt labelWidth = 0.0f;                   ///< 0 なら 1.5em（本文サイズ基準）
     Pt gap = 0.0f;
     Pt itemGap = 0.0f;                      ///< 項目間のアキ

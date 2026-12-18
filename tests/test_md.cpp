@@ -2,7 +2,9 @@
 #include <doctest/doctest.h>
 
 #include <filesystem>
+#include <cstdint>
 #include <fstream>
+#include <optional>
 #include <variant>
 
 #include "md_convert.hpp"
@@ -231,6 +233,144 @@ TEST_CASE("md: Flow への変換") {
     // 組める（相互参照を含む）
     const auto pages = conv.layout();
     CHECK(pages.size() >= 2);
+}
+
+TEST_CASE("md: 箇条書きの項目の中のブロック（コード・引用・表・続きの段落）") {
+    if (!haveFonts()) {
+        MESSAGE("data/ のフォントが無いので飛ばす（make fontdata）");
+        return;
+    }
+    const std::string md =
+        "---\nindent: true\n---\n"
+        "本文。\n"
+        "\n"
+        "1. 一つ目\n"
+        "\n"
+        "   ```ks\n"
+        "   *start\n"
+        "   [jump storage=hoge.ks]\n"
+        "   ```\n"
+        "\n"
+        "   続きの段落。\n"
+        "\n"
+        "       indented code\n"
+        "\n"
+        "2. 二つ目\n"
+        "\n"
+        "   > 引用の中\n"
+        "\n"
+        "   | a | b |\n"
+        "   |---|---|\n"
+        "   | 1 | 2 |\n"
+        "\n"
+        "   - 入れ子\n"
+        "\n"
+        "3. 三つ目\n";
+    Converter conv;
+    const block::Flow& flow = conv.convert(md);
+
+    // 並び: 本文 / 列(1) / コード / 段落 / コード / 列(2) / 引用 / 表 / 入れ子の列 / 列(3)
+    std::vector<std::string> kinds;
+    for (const auto& b : flow.blocks) {
+        if (const auto* l = std::get_if<block::ListBlock>(&b)) kinds.push_back("list" + std::to_string(l->items.size()));
+        else if (const auto* p = std::get_if<block::ParagraphBlock>(&b)) kinds.push_back(p->block.background ? "box" : "para");
+        else if (std::holds_alternative<block::TableBlock>(b)) kinds.push_back("table");
+        else kinds.push_back("other");
+    }
+    const std::vector<std::string> expected = {"para", "list1", "box", "para", "box", "list1", "box", "table", "list1", "list1"};
+    CHECK(kinds == expected);
+
+    // 項目の中のブロックは本文の位置まで下げる。入れ子の列と、項目の外のブロックは下げない
+    const auto lists = blocksOf<block::ListBlock>(flow);
+    REQUIRE(lists.size() == 4);
+    const Pt bodyIndent = lists[0]->labelWidth + lists[0]->gap;
+    CHECK(bodyIndent > 0.0f);
+    const auto paras = blocksOf<block::ParagraphBlock>(flow);
+    REQUIRE(paras.size() == 5);
+    CHECK(paras[0]->block.startIndent == 0.0f);
+    for (size_t i = 1; i < paras.size(); ++i) CHECK(paras[i]->block.startIndent == doctest::Approx(bodyIndent));
+    CHECK(text8(paras[1]->para) == "*start\n[jump storage=hoge.ks]");
+    CHECK(text8(paras[2]->para) == "続きの段落。");
+    CHECK(paras[2]->para.style.firstLineIndent == 0.0f);   // 項目の続きの段落は字下げしない
+    CHECK(text8(paras[3]->para) == "indented code");
+    CHECK(text8(paras[4]->para) == "引用の中");
+    const auto tables = blocksOf<block::TableBlock>(flow);
+    REQUIRE(tables.size() == 1);
+    CHECK(tables[0]->block.startIndent == doctest::Approx(bodyIndent));
+    CHECK(lists[2]->block.startIndent == 0.0f);
+    CHECK(lists[2]->bullet.find(u"◦") != std::u16string::npos);
+
+    // 番号付きの列は分けても番号が続く
+    CHECK(lists[0]->startNumber == 1);
+    CHECK(lists[1]->startNumber == 2);
+    CHECK(lists[3]->startNumber == 3);
+
+    // 組むと、コード・引用・表は項目の本文と同じ位置から始まる
+    const auto pages = conv.layout();
+    REQUIRE(!pages.empty());
+    auto originOf = [&](const block::Block* blk, page::PlacedParagraph::Role role) -> std::optional<Point> {
+        for (size_t bi = 0; bi < flow.blocks.size(); ++bi) {
+            if (&flow.blocks[bi] != blk) continue;
+            for (const auto& pg : pages)
+                for (const auto& pp : pg.paragraphs)
+                    if (pp.blockIndex == bi && pp.role == role) return pp.origin;
+        }
+        return std::nullopt;
+    };
+    auto blockOf = [&](const void* inner) -> const block::Block* {
+        for (const auto& b : flow.blocks)
+            if (std::visit([&](const auto& x) { return static_cast<const void*>(&x) == inner; }, b)) return &b;
+        return nullptr;
+    };
+    const auto item = originOf(blockOf(lists[0]), page::PlacedParagraph::Role::Body);
+    const auto code = originOf(blockOf(paras[1]), page::PlacedParagraph::Role::Body);
+    const auto quote = originOf(blockOf(paras[4]), page::PlacedParagraph::Role::Body);
+    const auto cell = originOf(blockOf(tables[0]), page::PlacedParagraph::Role::Body);
+    const auto top = originOf(blockOf(paras[0]), page::PlacedParagraph::Role::Body);
+    REQUIRE(item);
+    REQUIRE(code);
+    REQUIRE(quote);
+    REQUIRE(cell);
+    REQUIRE(top);
+    // 項目の origin はラベル欄を含む行頭（本文はそこから bodyIndent 先）。コード・引用はその本文の位置から
+    CHECK(top->x == doctest::Approx(item->x));
+    CHECK(code->x == doctest::Approx(item->x + bodyIndent));
+    CHECK(quote->x == doctest::Approx(item->x + bodyIndent));
+    CHECK(cell->x >= item->x + bodyIndent - 0.01f);   // セルは中の余白ぶん右
+}
+
+TEST_CASE("md: 項目の中の長いコードはページをまたいでも下げたまま") {
+    if (!haveFonts()) {
+        MESSAGE("data/ のフォントが無いので飛ばす（make fontdata）");
+        return;
+    }
+    std::string md = "- 項目\n\n  ```\n";
+    for (int i = 0; i < 120; ++i) md += "  line " + std::to_string(i) + "\n";
+    md += "  ```\n\n脚注のある本文[^a]。\n\n[^a]: 注。\n";
+    Converter conv;
+    const block::Flow& flow = conv.convert(md);
+    const auto pages = conv.layout();
+    REQUIRE(pages.size() >= 2);
+    size_t codeBlock = SIZE_MAX, after = SIZE_MAX;
+    for (size_t i = 0; i < flow.blocks.size(); ++i) {
+        if (const auto* p = std::get_if<block::ParagraphBlock>(&flow.blocks[i])) {
+            if (p->block.background && codeBlock == SIZE_MAX) codeBlock = i;
+            else if (!p->block.background && codeBlock != SIZE_MAX) after = i;
+        }
+    }
+    REQUIRE(codeBlock != SIZE_MAX);
+    REQUIRE(after != SIZE_MAX);
+    std::vector<float> codeX;
+    float afterX = -1.0f;
+    for (const auto& pg : pages)
+        for (const auto& pp : pg.paragraphs) {
+            if (pp.blockIndex == codeBlock) codeX.push_back(pp.origin.x);
+            if (pp.blockIndex == after && pp.role == page::PlacedParagraph::Role::Body) afterX = pp.origin.x;
+        }
+    REQUIRE(codeX.size() >= 2);   // ページをまたいだ
+    for (float x : codeX) CHECK(x == doctest::Approx(codeX[0]));
+    REQUIRE(afterX >= 0.0f);
+    CHECK(afterX < codeX[0]);    // 項目の後ろの本文は下げない（ページを移っても字下げが残らない）
 }
 
 TEST_CASE("md: 設定の上書き（コマンドライン）は front matter より優先") {
