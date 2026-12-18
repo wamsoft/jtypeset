@@ -728,6 +728,51 @@ TEST_CASE("md: ブロックと入力の行範囲") {
     CHECK(last.end == 27);
 }
 
+TEST_CASE("md: 同じ Converter で何度も変換する（前の結果を残さず、フォントは開き直さない）") {
+    if (!haveFonts()) return;
+    Converter conv;
+    const std::string a = "---\ntitle: 題\n---\n\n# 見出し\n\n本文[^1]\n\n[^1]: 注\n";
+    const std::string b = "# 別の見出し\n\n段落一\n\n段落二\n";
+    conv.convert(a);
+    const size_t blocksA = conv.flow().blocks.size();
+    const size_t fontsA = conv.fonts().size();
+    CHECK(conv.options().title == "題");
+    const auto contA = conv.layoutContinuous(conv.pageSequence().master);
+    CHECK(contA.blocks.size() > 0);
+
+    // 別の文書: 前のブロック・行範囲・front matter の設定が残らない
+    conv.convert(b);
+    CHECK(conv.flow().blocks.size() == 3);
+    CHECK(conv.sourceRanges().size() == conv.flow().blocks.size());
+    CHECK(conv.options().title.empty());
+    CHECK(conv.fonts().size() == fontsA);
+    for (const std::string& w : conv.warnings()) CHECK_MESSAGE(w.find("font") == std::string::npos, w);
+
+    // 元の文書に戻すと同じ結果
+    conv.convert(a);
+    CHECK(conv.flow().blocks.size() == blocksA);
+    CHECK(conv.options().title == "題");
+    const auto contA2 = conv.layoutContinuous(conv.pageSequence().master);
+    REQUIRE(contA2.blocks.size() == contA.blocks.size());
+    for (size_t i = 0; i < contA.blocks.size(); ++i) {
+        CAPTURE(i);
+        CHECK(contA2.blocks[i].top == doctest::Approx(contA.blocks[i].top));
+        CHECK(contA2.blocks[i].height == doctest::Approx(contA.blocks[i].height));
+    }
+    // 見出しの slug の重複の数えも持ち越さない（同じ見出しの文書を 2 回変換しても -1 が付かない）
+    conv.convert("# 同じ\n");
+    conv.convert("# 同じ\n");
+    const auto anchors = conv.layoutContinuous(conv.pageSequence().master);
+    size_t count = 0;
+    for (const auto& blk : anchors.blocks)
+        for (const auto& an : blk.anchors) {
+            ++count;
+            const bool suffixed = an.name.size() >= 2 && an.name.compare(an.name.size() - 2, 2, "-1") == 0;
+            CHECK_MESSAGE(!suffixed, an.name);
+        }
+    CHECK(count > 0);
+}
+
 TEST_CASE("md: 信頼できない文書の制限（Safety::untrusted）") {
     if (!haveFonts()) return;
     auto has = [](const std::vector<std::string>& ws, const std::string& s) {
