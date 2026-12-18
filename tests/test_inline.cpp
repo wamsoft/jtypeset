@@ -170,6 +170,64 @@ TEST_CASE("item builder: a ligature of several characters gets a body for each o
     CHECK(boxOf(frag, WritingMode::HorizontalTb, 2).first == doctest::Approx(10.0f));
 }
 
+TEST_CASE("vertical: dashes and leaders take the font's vertical forms when it has them") {
+    // 横倒しだと欧文の字形（Noto CJK の U+2014 は 0.89em のプロポーショナルダーシ）が欧文の高さで倒れ、
+    // 列の中心から外れて短くなっていた
+    Fixture fx;
+    if (!fx.ok()) { MESSAGE("fonts not found; skipping"); return; }
+    auto glyphOf = [](const inl::ShapedText& st, uint32_t ci) -> const inl::PlacedGlyph* {
+        for (const inl::PlacedGlyph& g : st.glyphs)
+            if (g.charIndex == ci) return &g;
+        return nullptr;
+    };
+    auto clusterAdvance = [](const inl::ShapedText& st, uint32_t ci) {
+        for (const inl::ShapedCluster& c : st.clusters)
+            if (c.charStart <= ci && ci < c.charEnd) return c.advance;
+        return -1.0f;
+    };
+    TextStyle ja = fx.style(10.0f);
+    ja.language = "ja";
+    {
+        // 正立の縦組み用の字形で組まれ、漢字と同じ列の中心に乗る。2 倍ダーシは 2em、リーダーは 1em
+        const inl::ShapedText st = inl::shapeText(u"中\u2014\u2014中\u2026中", ja, fx.fonts, WritingMode::VerticalRl);
+        const inl::PlacedGlyph* kanji = glyphOf(st, 0);
+        const inl::PlacedGlyph* dash = glyphOf(st, 1);
+        const inl::PlacedGlyph* leader = glyphOf(st, 4);
+        REQUIRE(kanji);
+        REQUIRE(dash);
+        REQUIRE(leader);
+        CHECK(dash->xform.isIdentity());     // 倒していない
+        CHECK(leader->xform.isIdentity());
+        CHECK(dash->block == doctest::Approx(kanji->block));
+        CHECK(leader->block == doctest::Approx(kanji->block));
+        CHECK(clusterAdvance(st, 1) == doctest::Approx(20.0f));
+        CHECK(clusterAdvance(st, 4) == doctest::Approx(10.0f));
+    }
+    {
+        // 横倒しを指定したダーシは横倒しのまま。記号だけのセグメントも前後の用字系（漢字）でシェイプされるので、
+        // locl で全角の 2 倍ダーシ（2em）が選ばれる（DFLT のままだと欧文の合字で 1.69em だった）
+        TextStyle sideways = ja;
+        sideways.orientation = TextOrientation::Sideways;
+        std::vector<TextStyle> styles{ja, sideways};
+        inl::ShapeContext ctx{fx.fonts, WritingMode::VerticalRl, TextOrientation::Mixed, &styles};
+        const std::vector<inl::StyleRun> runs{{0, 1, 0}, {1, 3, 1}, {3, 4, 0}};
+        const inl::ShapedText st = inl::shapeText(u"中\u2014\u2014中", runs, ctx);
+        const inl::PlacedGlyph* dash = glyphOf(st, 1);
+        REQUIRE(dash);
+        CHECK_FALSE(dash->xform.isIdentity());
+        CHECK(clusterAdvance(st, 1) == doctest::Approx(20.0f));
+    }
+    {
+        // 縦組み用の字形を持たないフォント（欧文の Noto Serif）では今までどおり横倒し
+        TextStyle latin = ja;
+        latin.font.family = {"serif"};
+        const inl::ShapedText st = inl::shapeText(u"a\u2014a", latin, fx.fonts, WritingMode::VerticalRl);
+        const inl::PlacedGlyph* dash = glyphOf(st, 1);
+        REQUIRE(dash);
+        CHECK_FALSE(dash->xform.isIdentity());
+    }
+}
+
 TEST_CASE("paragraph: vertical and horizontal lines are justified and kinsoku-free") {
     Fixture fx;
     if (!fx.ok()) { MESSAGE("fonts not found; skipping"); return; }

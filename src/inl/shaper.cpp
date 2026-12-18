@@ -93,6 +93,27 @@ bool resolveUpright(WritingMode wm, TextOrientation ori, char32_t cp) {
     }
 }
 
+/// [start, end) の前（無ければ後ろ）で最も近い、Common / Inherited でない文字の用字系。無ければ UNKNOWN
+hb_script_t neighbourScript(const std::u16string& text, size_t start, size_t end) {
+    hb_unicode_funcs_t* uf = hb_unicode_funcs_get_default();
+    auto strong = [&](size_t i, size_t& len) {
+        const hb_script_t s = hb_unicode_script(uf, text::codePointAt(text, i, len));
+        return (s == HB_SCRIPT_COMMON || s == HB_SCRIPT_INHERITED || s == HB_SCRIPT_UNKNOWN) ? HB_SCRIPT_UNKNOWN : s;
+    };
+    for (size_t i = start; i > 0;) {
+        --i;
+        if (i > 0 && (text[i] & 0xFC00) == 0xDC00 && (text[i - 1] & 0xFC00) == 0xD800) --i;
+        size_t len = 1;
+        if (const hb_script_t s = strong(i, len); s != HB_SCRIPT_UNKNOWN) return s;
+    }
+    for (size_t i = end; i < text.size();) {
+        size_t len = 1;
+        if (const hb_script_t s = strong(i, len); s != HB_SCRIPT_UNKNOWN) return s;
+        i += len;
+    }
+    return HB_SCRIPT_UNKNOWN;
+}
+
 /// スタイル・face・向きで分割する
 std::vector<Segment> itemize(const std::u16string& text, const std::vector<StyleRun>& runs,
                              const ShapeContext& ctx, const std::vector<uint8_t>& levels) {
@@ -117,7 +138,11 @@ std::vector<Segment> itemize(const std::u16string& text, const std::vector<Style
             auto face = ctx.fonts.resolve(style.font, cp, style.language, colorPref);
             // カラーフォントしか無いのに字形が要求されたら、アウトラインで描く（COLR / sbix はベースのアウトラインを持つ）
             const bool monochrome = colorPref < 0 && face && face->descriptor().color;
-            const bool upright = resolveUpright(ctx.writingMode, ori, cp);
+            bool upright = resolveUpright(ctx.writingMode, ori, cp);
+            // ダーシ・リーダーは、フォントが縦組み用の字形を持っていれば正立にして字形を任せる
+            if (vertical && !upright && ori == TextOrientation::Mixed && face && text::prefersVerticalForm(cp) &&
+                ctx.fonts.hasVerticalForm(*face, cp, style.language, style.features))
+                upright = true;
             // 正立の縦組みは上から下へ論理順に置くので双方向の並べ替えをしない（CSS の upright と同じ）
             const uint8_t level = (vertical && upright) ? 0 : (i < levels.size() ? levels[i] : 0);
             if (!segs.empty()) {
@@ -313,6 +338,13 @@ ShapedText shapeText(const std::u16string& text, const std::vector<StyleRun>& ru
                             static_cast<unsigned int>(seg.start),
                             static_cast<int>(seg.end - seg.start));
         hb_buffer_guess_segment_properties(buffer);
+        // 記号だけのセグメント（用字系が決まらない・Common / Inherited）は前後の文字の用字系を引き継ぐ（UAX #24 の考え方）。
+        // フォントの locl などは用字系ごとに登録されていて、DFLT では日本語の字形が選ばれないことがある
+        if (const hb_script_t sc = hb_buffer_get_script(buffer);
+            sc == HB_SCRIPT_INVALID || sc == HB_SCRIPT_COMMON || sc == HB_SCRIPT_INHERITED || sc == HB_SCRIPT_UNKNOWN) {
+            if (const hb_script_t near = neighbourScript(text, seg.start, seg.end); near != HB_SCRIPT_UNKNOWN)
+                hb_buffer_set_script(buffer, near);
+        }
         // カラー絵文字フォントの正立セグメントは横方向でシェイプする（HarfBuzz は縦方向で ZWJ シーケンスや
         // 国旗の結合を作れない）。置くときに列の中心へ正立で置く
         const bool emojiUpright = vertical && seg.upright && seg.face->descriptor().color && !seg.monochrome;

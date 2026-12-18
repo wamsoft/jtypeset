@@ -394,6 +394,43 @@ std::shared_ptr<glyphware::Face> FontSet::primary(const FontSpec& spec) {
     return nullptr;
 }
 
+bool FontSet::hasVerticalForm(const glyphware::Face& face, char32_t cp, const std::string& language,
+                              const std::vector<std::string>& features) {
+    std::string key = language;
+    for (const std::string& f : features) key += "," + f;
+    const auto cacheKey = std::make_tuple(&face, cp, key);
+    auto it = verticalForms_.find(cacheKey);
+    if (it != verticalForms_.end()) return it->second;
+
+    hb_font_t* font = hbFont(face);
+    std::vector<hb_feature_t> feats;
+    for (const std::string& f : features) {
+        hb_feature_t ft;
+        if (hb_feature_from_string(f.c_str(), -1, &ft)) feats.push_back(ft);
+    }
+    auto shapeOne = [&](hb_direction_t dir) {
+        hb_buffer_t* buf = hb_buffer_create();
+        const uint32_t ch = static_cast<uint32_t>(cp);
+        hb_buffer_add_utf32(buf, &ch, 1, 0, 1);
+        hb_buffer_set_direction(buf, dir);
+        hb_buffer_set_script(buf, HB_SCRIPT_HAN);
+        if (!language.empty()) hb_buffer_set_language(buf, hb_language_from_string(language.c_str(), -1));
+        hb_buffer_guess_segment_properties(buf);
+        hb_shape(font, buf, feats.empty() ? nullptr : feats.data(), static_cast<unsigned int>(feats.size()));
+        unsigned int n = 0;
+        const hb_glyph_info_t* info = hb_buffer_get_glyph_infos(buf, &n);
+        std::vector<uint32_t> gids;
+        for (unsigned int i = 0; i < n; ++i) gids.push_back(info[i].codepoint);
+        hb_buffer_destroy(buf);
+        return gids;
+    };
+    const std::vector<uint32_t> h = shapeOne(HB_DIRECTION_LTR);
+    const std::vector<uint32_t> v = shapeOne(HB_DIRECTION_TTB);
+    const bool has = !h.empty() && h[0] != 0 && h != v;
+    verticalForms_.emplace(cacheKey, has);
+    return has;
+}
+
 hb_font_t* FontSet::hbFont(const glyphware::Face& face) {
     auto it = hbFonts_.find(&face);
     if (it != hbFonts_.end()) return it->second;

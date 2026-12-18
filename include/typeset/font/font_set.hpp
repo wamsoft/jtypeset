@@ -2,6 +2,7 @@
 #define TYPESET_FONT_FONT_SET_HPP
 
 #include <map>
+#include <tuple>
 #include <memory>
 #include <optional>
 #include <string>
@@ -122,6 +123,14 @@ public:
      */
     hb_font_t* hbFont(const glyphware::Face& face);
 
+    /**
+     * face が cp に縦組み用の字形を持つか。漢字の用字系・language・features で、横（LTR）と縦（TTB）に
+     * シェイプして、選ばれるグリフが変わるかで判定する（locl で選ばれた字形に vert / vrt2 が掛かるかまで見る）。
+     * 結果はキャッシュする
+     */
+    bool hasVerticalForm(const glyphware::Face& face, char32_t cp, const std::string& language,
+                         const std::vector<std::string>& features);
+
     /// 登録した数（宣言だけのものも含む）
     size_t size() const { return entries_.size(); }
 
@@ -153,6 +162,8 @@ private:
     std::vector<std::unique_ptr<Entry>> entries_;
     std::map<std::string, std::vector<std::string>> languageFonts_;
     std::map<const glyphware::Face*, hb_font_t*> hbFonts_;
+    /// hasVerticalForm の結果: (face, cp, language と features) → 縦組み用の字形があるか
+    std::map<std::tuple<const glyphware::Face*, char32_t, std::string>, bool> verticalForms_;
     /// インスタンスのキャッシュ: base の Face* ＋ 座標 → Face。base は instances_ の Face が blob 経由で保持する
     std::map<std::pair<const glyphware::Face*, std::string>, std::shared_ptr<glyphware::Face>> instances_;
 };
