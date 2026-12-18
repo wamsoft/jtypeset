@@ -287,6 +287,47 @@ TEST_CASE("vertical orientation follows UAX #50") {
     }
 }
 
+TEST_CASE("vertical: paired quotes take one orientation") {
+    // “ ” ‘ ’ は Tr。片方だけ縦組み用の字形を持つフォントでも、開きと閉じを同じ向きにする。
+    // テスト用の data/ のフォントは どちらも持たないので、手元にあるときだけ OS のフォントで確かめる
+    CHECK(text::quotePartner(U'“') == U'”');
+    CHECK(text::quotePartner(U'’') == U'‘');
+    CHECK(text::quotePartner(U'「') == 0);
+    auto glyphOf = [](const inl::ShapedText& st, uint32_t ci) -> const inl::PlacedGlyph* {
+        for (const inl::PlacedGlyph& g : st.glyphs)
+            if (g.charIndex == ci) return &g;
+        return nullptr;
+    };
+    struct Case {
+        const char* path;
+        int index;
+        bool upright;   // 期待する向き（両方そろう）
+        const char* note;
+    };
+    const Case cases[] = {
+        {"C:/Windows/Fonts/meiryo.ttc", 0, false, "Meiryo: only the opening quotes have vertical forms"},
+        {"C:/Windows/Fonts/msmincho.ttc", 1, true, "MS PMincho: both have vertical forms"},
+    };
+    for (const Case& c : cases) {
+        if (!std::ifstream(c.path)) {
+            MESSAGE(c.path << " not found; skipping");
+            continue;
+        }
+        font::FontSet fonts;
+        if (!fonts.loadFile(c.path, "q", c.index)) continue;
+        TextStyle st;
+        st.font.family = {"q"};
+        st.size = 10.0f;
+        const inl::ShapedText sh = inl::shapeText(u"中“中”中‘中’", st, fonts, WritingMode::VerticalRl);
+        for (uint32_t ci : {1u, 3u, 5u, 7u}) {
+            INFO(c.note << " char " << ci);
+            const inl::PlacedGlyph* g = glyphOf(sh, ci);
+            REQUIRE(g);
+            CHECK(g->xform.isIdentity() == c.upright);
+        }
+    }
+}
+
 TEST_CASE("quotes are Western in non-CJK runs and as an apostrophe between letters") {
     Fixture fx;
     if (!fx.ok()) { MESSAGE("fonts not found; skipping"); return; }

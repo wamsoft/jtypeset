@@ -96,14 +96,18 @@ bool resolveUpright(WritingMode wm, TextOrientation ori, char32_t cp, font::Font
         switch (text::getCharOrientation(cp)) {
         case text::CharOrientation::Upright: return true;
         case text::CharOrientation::Rotated: return false;
-        case text::CharOrientation::UprightIfVerticalForm:
-            return face && fonts.hasVerticalForm(*face, cp, style.language, style.features);
+        case text::CharOrientation::UprightIfVerticalForm: {
+            if (!face || !fonts.hasVerticalForm(*face, cp, style.language, style.features)) return false;
+            // 対になる引用符は開きと閉じをそろえる。片方だけ縦組み用の字形を持つフォント（メイリオの “ と ” など）で
+            // 開きだけ立って閉じが倒れないよう、相方も持つときだけ立てる
+            const char32_t partner = text::quotePartner(cp);
+            return !partner || fonts.hasVerticalForm(*face, partner, style.language, style.features);
+        }
         }
         return false;
     }
 }
 
-/// [start, end) の前（無ければ後ろ）で最も近い、Common / Inherited でない文字の用字系。無ければ UNKNOWN
 /// 言語が和文・中文・韓文（ja / zh / ko。空は和文扱い）か
 bool isEastAsianLanguage(const std::string& language) {
     if (language.empty()) return true;
@@ -155,6 +159,7 @@ Pt sidewaysBaseline(font::FontSet& fonts, const glyphware::Face& face, Pt size) 
     return baselineOffset(face, size, WritingMode::VerticalRl);
 }
 
+/// [start, end) の前（無ければ後ろ）で最も近い、Common / Inherited でない文字の用字系。無ければ UNKNOWN
 hb_script_t neighbourScript(const std::u16string& text, size_t start, size_t end) {
     hb_unicode_funcs_t* uf = hb_unicode_funcs_get_default();
     auto strong = [&](size_t i, size_t& len) {

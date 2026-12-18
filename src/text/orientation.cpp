@@ -51,4 +51,14 @@ CharOrientation getCharOrientation(char32_t cp) {
     return prefersVerticalForm(cp) ? CharOrientation::UprightIfVerticalForm : CharOrientation::Rotated;
 }
 
+char32_t quotePartner(char32_t cp) {
+    switch (cp) {
+    case 0x2018: return 0x2019;
+    case 0x2019: return 0x2018;
+    case 0x201C: return 0x201D;
+    case 0x201D: return 0x201C;
+    default: return 0;
+    }
+}
+
 } // namespace typeset::text
