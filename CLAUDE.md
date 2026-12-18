@@ -32,7 +32,8 @@ font/      FontSet            glyphware の包み。family 列＋文字カバレ
                               （glyphware の Face::hb() は hb-ft でピクセルサイズに縛られるので使わない）
 text/      CharClass          JLReq 附属書 A の文字クラス。ASCII の約物は欧文扱い
            SpacingTable       JLReq 表 3 のアキ量（自然値・伸び・縮み = TeX の glue）
-           orientation        UAX #50（縦組みの正立／横倒し）
+           orientation        UAX #50（縦組みの正立／横倒し）。表は scripts/gen_vertical_orientation.py が
+                              VerticalOrientation.txt から生成。Tr はフォントが縦組み用の字形を持つときだけ正立
            line_break         libunibreak（UAX #14）。欧文単語内を割らないためだけに使う
 inl/       shaper             Itemizer（スタイル・face・向き）＋ HarfBuzz。正立は TTB、他は LTR
            item_builder       クラスタ列＋注記 → Box / Glue / Penalty（禁則・ぶら下げ・ルビ・縦中横・圏点・割注・字取り）

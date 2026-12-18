@@ -7,6 +7,7 @@
 #include <algorithm>
 
 #include <hb.h>
+#include <hb-ot.h>
 #include <glyphware/Bidi.h>
 
 #include "typeset/dl/glyph_transform.hpp"
@@ -84,16 +85,76 @@ int colorPreferenceFor(EmojiPresentation pres, int vs) {
     }
 }
 
-bool resolveUpright(WritingMode wm, TextOrientation ori, char32_t cp) {
+/// 縦組みで正立にするか。Tr（と縦組み用の字形を好む R）は、face がその字に縦組み用の字形を持つときだけ正立
+bool resolveUpright(WritingMode wm, TextOrientation ori, char32_t cp, font::FontSet& fonts,
+                    const glyphware::Face* face, const TextStyle& style) {
     if (!isVertical(wm)) return true;
     switch (ori) {
     case TextOrientation::Upright: return true;
     case TextOrientation::Sideways: return false;
-    default: return text::getCharOrientation(cp) == text::CharOrientation::Upright;
+    default:
+        switch (text::getCharOrientation(cp)) {
+        case text::CharOrientation::Upright: return true;
+        case text::CharOrientation::Rotated: return false;
+        case text::CharOrientation::UprightIfVerticalForm:
+            return face && fonts.hasVerticalForm(*face, cp, style.language, style.features);
+        }
+        return false;
     }
 }
 
 /// [start, end) の前（無ければ後ろ）で最も近い、Common / Inherited でない文字の用字系。無ければ UNKNOWN
+/// 言語が和文・中文・韓文（ja / zh / ko。空は和文扱い）か
+bool isEastAsianLanguage(const std::string& language) {
+    if (language.empty()) return true;
+    const std::string primary = language.substr(0, language.find_first_of("-_"));
+    return primary == "ja" || primary == "zh" || primary == "ko";
+}
+
+bool isLetterAt(const std::u16string& text, size_t i) {
+    if (i >= text.size()) return false;
+    const char32_t cp = text::codePointAt(text, i);
+    return (cp >= U'A' && cp <= U'Z') || (cp >= U'a' && cp <= U'z') || (cp >= 0x00C0 && cp <= 0x024F && cp != 0x00D7 && cp != 0x00F7) ||
+           (cp >= 0x0370 && cp <= 0x04FF) || (cp >= 0x1E00 && cp <= 0x1EFF);
+}
+
+/// クラスタの文字クラス。引用符 ‘ ’ “ ” は、和文の中では括弧類だが、
+/// 和文以外の言語の区間と、欧字に挟まれた ’（アポストロフィー: it’s）では欧文の文字として組む
+text::CharClass clusterClass(const std::u16string& text, size_t charStart, const std::string& language) {
+    const char32_t cp = text::codePointAt(text, charStart);
+    const text::CharClass c = text::getCharClass(cp);
+    if (cp != 0x2018 && cp != 0x2019 && cp != 0x201C && cp != 0x201D) return c;
+    if (!isEastAsianLanguage(language)) return text::CharClass::Western;
+    if (cp == 0x2019 && charStart > 0 && isLetterAt(text, charStart + 1)) {
+        size_t before = charStart - 1;
+        if (before > 0 && text[before] >= 0xDC00 && text[before] < 0xE000) --before;
+        if (isLetterAt(text, before)) return text::CharClass::Western;
+    }
+    return c;
+}
+
+/// 縦組みで横倒しにするランのベースライン（中心線から右向き正）。
+/// フォントが BASE 表に全角の字面枠の下端（ideo。上端 idtp が無ければ下端 + 1em）を持てば、枠の中心を列の中心線に置く。
+/// 和文フォントは hhea の上下が全角の枠と食い違う（Noto CJK: 1.151 / −0.286em に対し枠は 0.88 / −0.12em）ので、
+/// hhea の帯の中点で置くと全角の記号・欧文が枠の中心から 0.05em ずれる。BASE が無ければ hhea の帯の中点
+Pt sidewaysBaseline(font::FontSet& fonts, const glyphware::Face& face, Pt size) {
+    if (hb_font_t* font = fonts.hbFont(face)) {
+        constexpr hb_tag_t kHani = HB_TAG('h', 'a', 'n', 'i');
+        int xScale = 0, yScale = 0;
+        hb_font_get_scale(font, &xScale, &yScale);
+        hb_position_t lo = 0, hi = 0;
+        if (yScale > 0 && hb_ot_layout_get_baseline(font, HB_OT_LAYOUT_BASELINE_TAG_IDEO_EMBOX_BOTTOM_OR_LEFT,
+                                                    HB_DIRECTION_LTR, kHani, HB_TAG_NONE, &lo)) {
+            if (!hb_ot_layout_get_baseline(font, HB_OT_LAYOUT_BASELINE_TAG_IDEO_EMBOX_TOP_OR_RIGHT, HB_DIRECTION_LTR,
+                                           kHani, HB_TAG_NONE, &hi) ||
+                hi <= lo)
+                hi = lo + yScale;
+            return -static_cast<float>(lo + hi) * 0.5f / static_cast<float>(yScale) * size;
+        }
+    }
+    return baselineOffset(face, size, WritingMode::VerticalRl);
+}
+
 hb_script_t neighbourScript(const std::u16string& text, size_t start, size_t end) {
     hb_unicode_funcs_t* uf = hb_unicode_funcs_get_default();
     auto strong = [&](size_t i, size_t& len) {
@@ -138,11 +199,7 @@ std::vector<Segment> itemize(const std::u16string& text, const std::vector<Style
             auto face = ctx.fonts.resolve(style.font, cp, style.language, colorPref);
             // カラーフォントしか無いのに字形が要求されたら、アウトラインで描く（COLR / sbix はベースのアウトラインを持つ）
             const bool monochrome = colorPref < 0 && face && face->descriptor().color;
-            bool upright = resolveUpright(ctx.writingMode, ori, cp);
-            // ダーシ・リーダーは、フォントが縦組み用の字形を持っていれば正立にして字形を任せる
-            if (vertical && !upright && ori == TextOrientation::Mixed && face && text::prefersVerticalForm(cp) &&
-                ctx.fonts.hasVerticalForm(*face, cp, style.language, style.features))
-                upright = true;
+            const bool upright = resolveUpright(ctx.writingMode, ori, cp, ctx.fonts, face.get(), style);
             // 正立の縦組みは上から下へ論理順に置くので双方向の並べ替えをしない（CSS の upright と同じ）
             const uint8_t level = (vertical && upright) ? 0 : (i < levels.size() ? levels[i] : 0);
             if (!segs.empty()) {
@@ -319,7 +376,8 @@ ShapedText shapeText(const std::u16string& text, const std::vector<StyleRun>& ru
         if (!primary) primary = seg.face;
         Pt ascent = 0.0f, descent = 0.0f;
         font::faceAscentDescent(*primary, size, ascent, descent);
-        const Pt baseline = baselineOffset(*primary, size, ctx.writingMode);
+        const Pt baseline = vertical ? sidewaysBaseline(ctx.fonts, *primary, size)
+                                     : baselineOffset(*primary, size, ctx.writingMode);
 
         // フェイクボールド／斜体（明示指定、またはフォントに該当スタイルが無いとき）
         const glyphware::FontDescriptor& desc = seg.face->descriptor();
@@ -396,7 +454,7 @@ ShapedText shapeText(const std::u16string& text, const std::vector<StyleRun>& ru
             sc.upright = seg.upright;
             sc.styleIndex = seg.styleIndex;
             sc.level = seg.level;
-            sc.charClass = text::getCharClass(text::codePointAt(text, sc.charStart));
+            sc.charClass = clusterClass(text, sc.charStart, style.language);
 
             Pt clusterAdvance = 0.0f;
             // 正立絵文字: クラスタ全体（合成された複数グリフ）を横に並べたまま列の中心へ置く
