@@ -21,6 +21,13 @@ enum class CharOrientation : uint8_t {
  */
 CharOrientation getCharOrientation(char32_t cp);
 
+/**
+ * UAX #50 では横倒し（R）だが、和文のフォントが縦組み用の字形（vert / vrt2）を持つことの多い文字か。
+ * ダーシ（— ― ⸺ ⸻）とリーダー（‥ …）。縦組みでは、フォントがその字に縦組み用の字形を持っていれば
+ * 正立にして字形をフォントに任せる（横倒しだと欧文の字形・欧文の高さで倒れて、列の中心から外れる）
+ */
+bool prefersVerticalForm(char32_t cp);
+
 } // namespace typeset::text
 
 #endif // TYPESET_TEXT_ORIENTATION_HPP

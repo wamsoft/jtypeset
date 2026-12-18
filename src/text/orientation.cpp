@@ -71,4 +71,18 @@ CharOrientation getCharOrientation(char32_t cp) {
     return (cp <= it->last) ? CharOrientation::Upright : CharOrientation::Rotated;
 }
 
+bool prefersVerticalForm(char32_t cp) {
+    switch (cp) {
+    case 0x2014:   // — EM DASH
+    case 0x2015:   // ― HORIZONTAL BAR
+    case 0x2025:   // ‥ TWO DOT LEADER
+    case 0x2026:   // … HORIZONTAL ELLIPSIS
+    case 0x2E3A:   // ⸺ TWO-EM DASH
+    case 0x2E3B:   // ⸻ THREE-EM DASH
+        return true;
+    default:
+        return false;
+    }
+}
+
 } // namespace typeset::text
