@@ -522,6 +522,12 @@ Markdown → PDF は jtypeset.md（jtypeset-md コマンド）。)doc";
         .value("AUTO", block::BreakKind::Auto)
         .value("COLUMN", block::BreakKind::Column)
         .value("PAGE", block::BreakKind::Page);
+    py::class_<block::StartBar>(m, "StartBar", "ブロックの行頭側に引く縦の線（引用の線など）")
+        .def(py::init<>())
+        .def_readwrite("offset", &block::StartBar::offset)
+        .def_readwrite("width", &block::StartBar::width)
+        .def_readwrite("color", &block::StartBar::color);
+
     py::class_<block::BlockStyle>(m, "BlockStyle", "ブロックの前後アキ・改ページ制御（orphans / widows / keep_with_next / keep_together / break_before / break_after）・段抜き・ラベル・背景・余白")
         .def(py::init<>())
         .def_readwrite("space_before", &block::BlockStyle::spaceBefore)
@@ -534,6 +540,7 @@ Markdown → PDF は jtypeset.md（jtypeset-md コマンド）。)doc";
         .def_readwrite("break_after", &block::BlockStyle::breakAfter)
         .def_readwrite("span_columns", &block::BlockStyle::spanColumns)
         .def_readwrite("start_indent", &block::BlockStyle::startIndent)
+        .def_readwrite("start_bars", &block::BlockStyle::startBars)   // リストはコピーで返る。作ってから代入する
         .def_readwrite("label", &block::BlockStyle::label)
         .def_readwrite("background", &block::BlockStyle::background)
         .def_readwrite("padding", &block::BlockStyle::padding);
@@ -657,6 +664,7 @@ Markdown → PDF は jtypeset.md（jtypeset-md コマンド）。)doc";
         .def_readwrite("bullet", &block::ListBlock::bullet)
         .def_readwrite("number_suffix", &block::ListBlock::numberSuffix)
         .def_readwrite("start_number", &block::ListBlock::startNumber)
+        .def_readwrite("label_style", &block::ListBlock::labelStyle)
         .def_readwrite("label_width", &block::ListBlock::labelWidth)
         .def_readwrite("gap", &block::ListBlock::gap)
         .def_readwrite("item_gap", &block::ListBlock::itemGap)
@@ -694,6 +702,8 @@ Markdown → PDF は jtypeset.md（jtypeset-md コマンド）。)doc";
         .def("add_heading", &block::Flow::addHeading, py::arg("paragraph"), py::arg("level") = 1,
              py::arg("style") = std::nullopt, py::arg("numbered") = false)
         .def("add_list", &block::Flow::addList, py::arg("list"))
+        .def("indent_from", &block::Flow::indentFrom, py::arg("first"), py::arg("indent"), py::arg("bar") = std::nullopt,
+             "blocks[first] から後ろを行頭側に indent だけ下げる（中の縦の線も動かす）。bar があれば縦の線として足す")
         .def("add_toc", &block::Flow::addToc, py::arg("toc"))
         .def("add_index", &block::Flow::addIndex, py::arg("index"))
         .def("add_labeled", &block::Flow::addLabeled, py::arg("label"), py::arg("body"),

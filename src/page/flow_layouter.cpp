@@ -146,6 +146,9 @@ void insetRegionStart(Region& r, Pt d) {
     }
 }
 
+/// 表の列の自然幅に足す余裕（pt）。丸めの差で折り返さないように
+constexpr Pt kNaturalSlack = 0.01f;
+
 bool sameRect(const Rect& a, const Rect& b) { return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h; }
 
 /// 段の始端から d だけ削る
@@ -403,24 +406,37 @@ private:
     // 行頭側の字下げ（BlockStyle::startIndent）。置いているブロックの字下げぶん、いまの段の行頭側を削っておき、
     // 段・ページを移ったら移った先の段を削り直す。ページを閉じる前（脚注・柱）と、ブロックを置き終えたら元に戻す。
     // 段を作り直した（試行の巻き戻し）後は、削った形と違うので戻さない
+    // 行頭側の縦の線（BlockStyle::startBars）も同じ所で扱う: 段を削ったときの行送り方向の位置から、戻すときの位置まで引く
     Pt indent_ = 0.0f;
+    const std::vector<block::StartBar>* bars_ = nullptr;
     size_t insetIndex_ = SIZE_MAX;   ///< 削った段（regions_ の添字）。SIZE_MAX なら削っていない
     Rect insetFrom_{}, insetTo_{};   ///< 削る前と後の段の形
+    Pt barTop_ = 0.0f;               ///< 縦の線の始まり（削った段の used）
+    bool decorating() const { return indent_ > 0.0f || (bars_ && !bars_->empty()); }
     void applyIndent() {
         unapplyIndent();
-        if (indent_ <= 0.0f || pages_.empty() || regionIndex_ >= regions_.size()) return;
+        if (!decorating() || pages_.empty() || regionIndex_ >= regions_.size()) return;
         insetFrom_ = region().area;
         insetRegionStart(region(), indent_);
         insetTo_ = region().area;
         insetIndex_ = regionIndex_;
+        barTop_ = region().used;
     }
     void unapplyIndent() {
-        if (insetIndex_ < regions_.size() && sameRect(regions_[insetIndex_].area, insetTo_))
+        if (insetIndex_ < regions_.size() && sameRect(regions_[insetIndex_].area, insetTo_)) {
             regions_[insetIndex_].area = insetFrom_;
+            if (bars_ && insetIndex_ == regionIndex_) {
+                const Pt bottom = region().used;
+                for (const block::StartBar& b : *bars_)
+                    fillLogicalRect(b.offset, b.offset + b.width, barTop_, bottom, b.color);
+            }
+        }
         insetIndex_ = SIZE_MAX;
     }
-    void setIndent(Pt d) {
+    void setIndent(Pt d, const std::vector<block::StartBar>* bars) {
+        unapplyIndent();
         indent_ = d;
+        bars_ = (bars && !bars->empty()) ? bars : nullptr;
         applyIndent();
     }
     bool carryPendingToNextRegion();   ///< 次の段へ。keepWithNext の保留（見出し）があれば一緒に移す
@@ -867,9 +883,10 @@ void Flower::placeBlock(const block::Block& blk, const PageStart* resume) {
 
     // 行頭側の字下げ: 置いている間だけ段の行頭側を削る（入れ子で呼ばれたら外側の字下げに戻す）
     const Pt outerIndent = indent_;
-    setIndent(style->startIndent);
+    const std::vector<block::StartBar>* outerBars = bars_;
+    setIndent(style->startIndent, &style->startBars);
     placeContent(blk, *style, resume);
-    setIndent(outerIndent);
+    setIndent(outerIndent, outerBars);
     if (aborted()) return;
 
     if (continuous()) {
@@ -1015,7 +1032,7 @@ void Flower::placeList(const block::ListBlock& list, const PageStart* resume) {
         std::u16string marker = list.marker == block::ListBlock::Marker::Bullet
                                     ? list.bullet
                                     : toU16(list.startNumber + i) + list.numberSuffix;
-        inl::Paragraph label = inl::Paragraph::plain(marker, item.baseStyle());
+        inl::Paragraph label = inl::Paragraph::plain(marker, list.labelStyle ? *list.labelStyle : item.baseStyle());
         label.style.align = Align::Start;
         label.style.firstLineIndent = 0.0f;
 
@@ -1655,7 +1672,8 @@ void Flower::placeTable(const block::TableBlock& table) {
             nat = std::max(nat, a);
             mn = std::max(mn, b2);
         }
-        natural[g.col] = std::max(natural[g.col], nat + 2.0f * pad);
+        // 自然幅ちょうどの行長で組み直すと、幅の足し算の丸めの差で折り返すことがある（「列A」が「列 / A」に）。少しだけ足す
+        natural[g.col] = std::max(natural[g.col], nat + 2.0f * pad + kNaturalSlack);
         minimum[g.col] = std::max(minimum[g.col], mn + 2.0f * pad);
     }
     Pt fixedSum = 0.0f;

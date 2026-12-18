@@ -52,6 +52,7 @@ struct Options {
     double lineHeight = 1.75;
     bool indent = true;
     bool justify = true;
+    bool cjkEmphasis = true;                ///< 和文の中で閉じなかった ** を太字にする（closeCjkEmphasis）
     bool toc = false;
     int tocDepth = 2;
     bool numbering = true;

@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 
 #include <filesystem>
+#include <cmath>
 #include <cstdint>
 #include <fstream>
 #include <optional>
@@ -273,11 +274,12 @@ TEST_CASE("md: 箇条書きの項目の中のブロック（コード・引用�
     std::vector<std::string> kinds;
     for (const auto& b : flow.blocks) {
         if (const auto* l = std::get_if<block::ListBlock>(&b)) kinds.push_back("list" + std::to_string(l->items.size()));
-        else if (const auto* p = std::get_if<block::ParagraphBlock>(&b)) kinds.push_back(p->block.background ? "box" : "para");
+        else if (const auto* p = std::get_if<block::ParagraphBlock>(&b))
+            kinds.push_back(p->block.background ? "box" : !p->block.startBars.empty() ? "quote" : "para");
         else if (std::holds_alternative<block::TableBlock>(b)) kinds.push_back("table");
         else kinds.push_back("other");
     }
-    const std::vector<std::string> expected = {"para", "list1", "box", "para", "box", "list1", "box", "table", "list1", "list1"};
+    const std::vector<std::string> expected = {"para", "list1", "box", "para", "box", "list1", "quote", "table", "list1", "list1"};
     CHECK(kinds == expected);
 
     // 項目の中のブロックは本文の位置まで下げる。入れ子の列と、項目の外のブロックは下げない
@@ -288,7 +290,13 @@ TEST_CASE("md: 箇条書きの項目の中のブロック（コード・引用�
     const auto paras = blocksOf<block::ParagraphBlock>(flow);
     REQUIRE(paras.size() == 5);
     CHECK(paras[0]->block.startIndent == 0.0f);
-    for (size_t i = 1; i < paras.size(); ++i) CHECK(paras[i]->block.startIndent == doctest::Approx(bodyIndent));
+    for (size_t i = 1; i < 4; ++i) CHECK(paras[i]->block.startIndent == doctest::Approx(bodyIndent));
+    // 引用は項目の本文の位置からさらに 1 字下げ、線はその手前（項目の本文の位置から）
+    const Pt quoteIndent = paras[4]->block.startIndent - bodyIndent;
+    CHECK(quoteIndent > 0.0f);
+    REQUIRE(paras[4]->block.startBars.size() == 1);
+    CHECK(paras[4]->block.startBars[0].offset >= bodyIndent);
+    CHECK(paras[4]->block.startBars[0].offset < paras[4]->block.startIndent);
     CHECK(text8(paras[1]->para) == "*start\n[jump storage=hoge.ks]");
     CHECK(text8(paras[2]->para) == "続きの段落。");
     CHECK(paras[2]->para.style.firstLineIndent == 0.0f);   // 項目の続きの段落は字下げしない
@@ -335,8 +343,182 @@ TEST_CASE("md: 箇条書きの項目の中のブロック（コード・引用�
     // 項目の origin はラベル欄を含む行頭（本文はそこから bodyIndent 先）。コード・引用はその本文の位置から
     CHECK(top->x == doctest::Approx(item->x));
     CHECK(code->x == doctest::Approx(item->x + bodyIndent));
-    CHECK(quote->x == doctest::Approx(item->x + bodyIndent));
+    CHECK(quote->x == doctest::Approx(item->x + bodyIndent + quoteIndent));
     CHECK(cell->x >= item->x + bodyIndent - 0.01f);   // セルは中の余白ぶん右
+}
+
+TEST_CASE("md: 引用の中のブロック（リスト・コード・入れ子の引用）と線") {
+    if (!haveFonts()) {
+        MESSAGE("data/ のフォントが無いので飛ばす（make fontdata）");
+        return;
+    }
+    const std::string md =
+        "前の段落。\n"
+        "\n"
+        "> 地の文。\n"
+        ">\n"
+        ">     [msgmode mode=true]\n"
+        ">\n"
+        ">1. 一つ目\n"
+        ">2. 二つ目\n"
+        ">    + 入れ子\n"
+        ">3. 三つ目\n"
+        ">\n"
+        "> > 入れ子の引用\n"
+        "\n"
+        "後ろの段落。\n";
+    Converter conv;
+    const block::Flow& flow = conv.convert(md);
+    auto styleOf = [](const block::Block& b) -> const block::BlockStyle* {
+        return std::visit([](const auto& x) -> const block::BlockStyle* {
+            using T = std::decay_t<decltype(x)>;
+            if constexpr (std::is_same_v<T, block::SectionBlock>) return nullptr;
+            else return &x.block;
+        }, b);
+    };
+    // 前後の段落以外は、全部引用の線を 1 本以上持つ
+    REQUIRE(flow.blocks.size() >= 7);
+    const block::BlockStyle* first = styleOf(flow.blocks.front());
+    const block::BlockStyle* last = styleOf(flow.blocks.back());
+    REQUIRE(first);
+    REQUIRE(last);
+    CHECK(first->startBars.empty());
+    CHECK(last->startBars.empty());
+    CHECK(first->startIndent == 0.0f);
+    for (size_t i = 1; i + 1 < flow.blocks.size(); ++i) {
+        const block::BlockStyle* s = styleOf(flow.blocks[i]);
+        REQUIRE(s);
+        CHECK(!s->startBars.empty());
+        CHECK(s->startIndent > 0.0f);
+    }
+    // 字下げのコード
+    bool sawCode = false;
+    for (const auto* p : blocksOf<block::ParagraphBlock>(flow))
+        if (text8(p->para) == "[msgmode mode=true]") {
+            sawCode = true;
+            CHECK(p->block.background.has_value());
+            CHECK(p->block.startBars.size() == 1);
+        }
+    CHECK(sawCode);
+    // 番号付きの列: 番号が続き、記号・番号は本文の書式。入れ子は ◦
+    const auto lists = blocksOf<block::ListBlock>(flow);
+    REQUIRE(lists.size() == 3);
+    CHECK(lists[0]->marker == block::ListBlock::Marker::Numbered);
+    CHECK(lists[0]->items.size() == 2);
+    CHECK(lists[1]->bullet.find(u"◦") != std::u16string::npos);
+    CHECK(lists[2]->startNumber == 3);
+    CHECK(lists[0]->labelStyle.has_value());
+    // 入れ子の引用は線が 2 本で、さらに下がる
+    const auto paras = blocksOf<block::ParagraphBlock>(flow);
+    const block::ParagraphBlock* inner = nullptr;
+    const block::ParagraphBlock* outer = nullptr;
+    for (const auto* p : paras) {
+        if (text8(p->para) == "入れ子の引用") inner = p;
+        if (text8(p->para) == "地の文。") outer = p;
+    }
+    REQUIRE(inner);
+    REQUIRE(outer);
+    CHECK(inner->block.startBars.size() == 2);
+    CHECK(inner->block.startIndent > outer->block.startIndent);
+    CHECK(outer->para.style.firstLineIndent == 0.0f);
+
+    // 組むと線が描かれる（線の太さの縦長の矩形）
+    const auto pages = conv.layout();
+    REQUIRE(!pages.empty());
+    const Pt barWidth = outer->block.startBars[0].width;
+    int bars = 0;
+    for (const auto& item : pages[0].dl.items)
+        if (const auto* r = std::get_if<dl::RectItem>(&item))
+            if (std::abs(r->rect.w - barWidth) < 0.01f && r->rect.h > barWidth) ++bars;
+    CHECK(bars >= 2);
+}
+
+TEST_CASE("md: 3 段目の記号は同梱のフォントにある字・太字で始まる項目の番号は太字にしない") {
+    if (!haveFonts()) {
+        MESSAGE("data/ のフォントが無いので飛ばす（make fontdata）");
+        return;
+    }
+    Converter conv;
+    const block::Flow& flow = conv.convert("- a\n  - b\n    - c\n\n1. 地の文\n2. **太字**で始まる\n");
+    const auto lists = blocksOf<block::ListBlock>(flow);
+    REQUIRE(lists.size() >= 4);
+    CHECK(lists[2]->bullet.find(u"▪") != std::u16string::npos);
+    const block::ListBlock* numbered = lists.back();
+    REQUIRE(numbered->items.size() == 2);
+    REQUIRE(numbered->labelStyle.has_value());
+    CHECK(numbered->labelStyle->font.weight == numbered->items[0].baseStyle().font.weight);
+    CHECK(numbered->items[1].baseStyle().font.weight > numbered->labelStyle->font.weight);
+}
+
+TEST_CASE("md: 和文の中で閉じなかった ** を太字にする（cjk-emphasis）") {
+    auto strongText = [](const Node& root) {
+        std::vector<std::string> out;
+        std::vector<const Node*> stack{&root};
+        while (!stack.empty()) {
+            const Node* n = stack.back();
+            stack.pop_back();
+            if (n->kind == NodeKind::Strong) out.push_back(n->plainText());
+            for (const Node& c : n->children) stack.push_back(&c);
+        }
+        return out;
+    };
+    auto relaxed = [](const std::string& md) {
+        ParsedDocument d = parseMarkdown(md);
+        closeCjkEmphasis(d.root);
+        return d.root;
+    };
+    // 閉じの ** が「」」の直後で、次が和字
+    {
+        const Node r = relaxed("ツールバー **「選択範囲」＞「すべて選択」**を選択\n");
+        const auto s = strongText(r);
+        REQUIRE(s.size() == 1);
+        CHECK(s[0] == "「選択範囲」＞「すべて選択」");
+        CHECK(r.plainText().find("**") == std::string::npos);
+    }
+    // 同じ段落に 2 つ、間にコードが入っても
+    {
+        const auto s = strongText(relaxed("**「a」**を押し、`x` の**「b」**を選ぶ\n"));
+        CHECK(s.size() == 2);
+    }
+    // CommonMark で閉じるものはそのまま（md4c が既に Strong にしている）
+    CHECK(strongText(relaxed("これは **太字** です\n")).size() == 1);
+    // 欧文だけ・空白の隣・* 1 つは変えない
+    CHECK(strongText(relaxed("a ** b ** c\n")).empty());
+    CHECK(strongText(relaxed("*start と *label\n")).empty());
+    CHECK(strongText(relaxed("「a」** と **「b」\n")).empty());
+
+    if (!haveFonts()) return;
+    // 既定でオン。front matter で切れる
+    {
+        Converter conv;
+        const auto paras = blocksOf<block::ParagraphBlock>(conv.convert("**「選択」**を押す\n"));
+        REQUIRE(!paras.empty());
+        CHECK(text8(paras[0]->para) == "「選択」を押す");
+    }
+    {
+        Converter conv;
+        const auto paras = blocksOf<block::ParagraphBlock>(conv.convert("---\ncjk-emphasis: false\n---\n**「選択」**を押す\n"));
+        REQUIRE(!paras.empty());
+        CHECK(text8(paras[0]->para) == "**「選択」**を押す");
+    }
+}
+
+TEST_CASE("md: 短い表の見出しを折り返さない") {
+    if (!haveFonts()) {
+        MESSAGE("data/ のフォントが無いので飛ばす（make fontdata）");
+        return;
+    }
+    Converter conv;
+    conv.convert("| 列A | 列B |\n|---|---|\n| 一 | 二 |\n");
+    const auto pages = conv.layout();
+    REQUIRE(!pages.empty());
+    int cells = 0;
+    for (const auto& pp : pages[0].paragraphs)
+        if (pp.row >= 0) {
+            ++cells;
+            CHECK(pp.frag.lines.size() == 1);
+        }
+    CHECK(cells == 4);
 }
 
 TEST_CASE("md: 項目の中の長いコードはページをまたいでも下げたまま") {
