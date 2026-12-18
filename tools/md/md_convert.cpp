@@ -9,6 +9,8 @@
 #include <fstream>
 #include <regex>
 #include <stdexcept>
+#include <type_traits>
+#include <variant>
 
 #include "md_highlight.hpp"
 #include "md_tree.hpp"
@@ -35,6 +37,13 @@ namespace fs = std::filesystem;
 // ------------------------------------------------------------------------------
 
 namespace {
+
+/// ブロックが BlockStyle（.block）を持つか（SectionBlock などは持たない）
+template <typename T, typename = void>
+struct HasBlockStyle : std::false_type {};
+template <typename T>
+struct HasBlockStyle<T, std::void_t<decltype(std::declval<T&>().block)>>
+    : std::is_same<std::decay_t<decltype(std::declval<T&>().block)>, block::BlockStyle> {};
 
 fs::path u8path(const std::string& s) {
 #if defined(__cpp_char8_t)
@@ -963,49 +972,47 @@ struct Converter::Impl {
         flow.addParagraph(std::move(p), bs);
     }
 
-    /// 箇条書きの項目の本文（段落を改行でつなぐ）と入れ子の列
-    void listItemContent(const Node& item, std::vector<Node>& runs, std::vector<const Node*>& subLists) {
+    /// 箇条書きの項目の本文: 先頭から続く段落と行内要素（段落は改行でつなぐ）。最初のブロック（入れ子の列・コード・
+    /// 引用・表など）から後ろは本文に入れず、その添字を返す（項目の後ろに、本文の位置まで下げて置く）
+    size_t listItemContent(const Node& item, std::vector<Node>& runs) {
         const auto& ch = item.children;
         size_t k = 0;
+        auto continues = [&](size_t i) {   // i から本文が続くか
+            return i < ch.size() && (ch[i].kind == NodeKind::Paragraph || ch[i].isInline());
+        };
         while (k < ch.size()) {
             const Node& c = ch[k];
             if (c.kind == NodeKind::Paragraph) {
                 runs.insert(runs.end(), c.children.begin(), c.children.end());
-                if (k + 1 < ch.size() && ch[k + 1].kind == NodeKind::Paragraph) {
-                    Node br;
-                    br.kind = NodeKind::HardBreak;
-                    runs.push_back(br);
-                }
                 ++k;
             } else if (c.isInline()) {
                 // 詰めた箇条書き（tight）は段落を作らずに行内要素が直に並ぶ
                 while (k < ch.size() && ch[k].isInline()) runs.push_back(ch[k++]);
-                if (k < ch.size() && ch[k].kind == NodeKind::Paragraph) {
-                    Node br;
-                    br.kind = NodeKind::HardBreak;
-                    runs.push_back(br);
-                }
-            } else if (c.kind == NodeKind::BulletList || c.kind == NodeKind::OrderedList) {
-                subLists.push_back(&c);
-                ++k;
             } else {
-                ++k;
+                break;
+            }
+            if (continues(k)) {
+                Node br;
+                br.kind = NodeKind::HardBreak;
+                runs.push_back(br);
             }
         }
+        return k;
     }
 
     void list(const Node& n, int depth) {
         const bool ordered = n.kind == NodeKind::OrderedList;
         block::ListBlock lb;
         lb.marker = ordered ? block::ListBlock::Marker::Numbered : block::ListBlock::Marker::Bullet;
+        if (ordered) lb.startNumber = static_cast<int>(n.start);
         if (depth > 0) {
             // 入れ子は記号を字下げする（ラベル欄は行頭から始まるので、全角空白で押す）
             std::u16string bullet;
             for (int i = 0; i < depth; ++i) bullet += u"　";
             bullet += depth == 1 ? u"◦" : u"‣";
             lb.bullet = bullet;
-            lb.labelWidth = static_cast<Pt>(opts.size * (1.5 + 1.0 * depth));
         }
+        lb.labelWidth = static_cast<Pt>(opts.size * (1.5 + 1.0 * depth));
         lb.itemGap = static_cast<Pt>(opts.size * 0.15);
         lb.block.spaceBefore = static_cast<Pt>(opts.size * (depth == 0 ? 0.3 : 0.1));
         lb.block.spaceAfter = static_cast<Pt>(opts.size * (depth == 0 ? 0.5 : 0.1));
@@ -1013,35 +1020,64 @@ struct Converter::Impl {
         itemPstyle.lineHeight = static_cast<float>(opts.lineHeight);
         itemPstyle.firstLineIndent = 0.0f;
         if (!opts.justify) itemPstyle.align = Align::Start;
-        std::vector<std::pair<size_t, const Node*>> nested;   // (項目番号の後に置く, 入れ子の列)
+        struct After {
+            size_t afterItem;    // この番号の項目の後に置く
+            const Node* item;
+            size_t first;        // item.children のここから後ろ
+        };
+        std::vector<After> after;
         for (const Node& item : n.children) {
             if (item.kind != NodeKind::ListItem) continue;
             std::vector<Node> runs;
-            std::vector<const Node*> subLists;
-            listItemContent(item, runs, subLists);
+            const size_t first = listItemContent(item, runs);
             lb.items.push_back(inlineParagraph(runs, body, itemPstyle));
-            for (const Node* s : subLists) nested.emplace_back(lb.items.size(), s);
+            if (first < item.children.size()) after.push_back(After{lb.items.size(), &item, first});
         }
-        // 入れ子の箇条書きは、その項目までを 1 ブロック、入れ子、残りを次のブロックと分けて置く
-        if (nested.empty()) {
+        if (after.empty()) {
             flow.addList(std::move(lb));
             return;
         }
+        // 項目の中のブロックは、その項目までを 1 ブロック、項目の中のブロック、残りを次のブロックと分けて置く。
+        // 入れ子の列は記号の字下げで、ほかのブロックは項目の本文の位置（ラベル欄の後ろ）まで下げる
+        const Pt bodyIndent = lb.labelWidth + lb.gap;
         size_t cursor = 0;
-        for (const auto& [afterItem, sub] : nested) {
-            block::ListBlock part = sliceList(lb, cursor, afterItem);
+        for (const After& a : after) {
+            block::ListBlock part = sliceList(lb, cursor, a.afterItem);
             if (!part.items.empty()) flow.addList(std::move(part));
-            list(*sub, depth + 1);
-            cursor = afterItem;
+            const auto& ch = a.item->children;
+            for (size_t k = a.first; k < ch.size(); ++k) {
+                if (ch[k].kind == NodeKind::BulletList || ch[k].kind == NodeKind::OrderedList) {
+                    list(ch[k], depth + 1);
+                    continue;
+                }
+                const size_t from = flow.blocks.size();
+                const ParagraphStyle saved = pstyle;
+                pstyle.firstLineIndent = 0.0f;   // 項目の続きの段落は字下げしない
+                blockNode(ch, k);
+                pstyle = saved;
+                indentBlocks(from, bodyIndent);
+            }
+            cursor = a.afterItem;
         }
         block::ListBlock rest = sliceList(lb, cursor, lb.items.size());
         if (!rest.items.empty()) flow.addList(std::move(rest));
+    }
+
+    /// flow.blocks の from から後ろのブロックを行頭側に d だけ下げる
+    void indentBlocks(size_t from, Pt d) {
+        for (size_t i = from; i < flow.blocks.size(); ++i) {
+            std::visit([&](auto& b) {
+                using T = std::decay_t<decltype(b)>;
+                if constexpr (HasBlockStyle<T>::value) b.block.startIndent += d;
+            }, flow.blocks[i]);
+        }
     }
 
     static block::ListBlock sliceList(const block::ListBlock& lb, size_t a, size_t b) {
         block::ListBlock part = lb;
         part.items.assign(lb.items.begin() + static_cast<std::ptrdiff_t>(std::min(a, lb.items.size())),
                           lb.items.begin() + static_cast<std::ptrdiff_t>(std::min(b, lb.items.size())));
+        part.startNumber = lb.startNumber + static_cast<int>(std::min(a, lb.items.size()));   // 番号は続きから
         return part;
     }
 

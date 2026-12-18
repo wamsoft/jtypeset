@@ -533,6 +533,7 @@ Markdown → PDF は jtypeset.md（jtypeset-md コマンド）。)doc";
         .def_readwrite("break_before", &block::BlockStyle::breakBefore)
         .def_readwrite("break_after", &block::BlockStyle::breakAfter)
         .def_readwrite("span_columns", &block::BlockStyle::spanColumns)
+        .def_readwrite("start_indent", &block::BlockStyle::startIndent)
         .def_readwrite("label", &block::BlockStyle::label)
         .def_readwrite("background", &block::BlockStyle::background)
         .def_readwrite("padding", &block::BlockStyle::padding);
@@ -655,6 +656,7 @@ Markdown → PDF は jtypeset.md（jtypeset-md コマンド）。)doc";
         .def_readwrite("marker", &block::ListBlock::marker)
         .def_readwrite("bullet", &block::ListBlock::bullet)
         .def_readwrite("number_suffix", &block::ListBlock::numberSuffix)
+        .def_readwrite("start_number", &block::ListBlock::startNumber)
         .def_readwrite("label_width", &block::ListBlock::labelWidth)
         .def_readwrite("gap", &block::ListBlock::gap)
         .def_readwrite("item_gap", &block::ListBlock::itemGap)
