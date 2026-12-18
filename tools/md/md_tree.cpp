@@ -508,6 +508,128 @@ Node parseTree(const std::string& text, bool track, const std::vector<int>* orig
 
 Node parseBlocks(const std::string& text) { return parseTree(text, true, nullptr); }
 
+namespace {
+
+bool isCjk(char32_t c) {
+    return (c >= 0x1100 && c <= 0x11FF) || (c >= 0x2E80 && c <= 0x2FFF) || (c >= 0x3000 && c <= 0x303F) ||
+           (c >= 0x3040 && c <= 0x30FF) || (c >= 0x3100 && c <= 0x31FF) || (c >= 0x3200 && c <= 0x9FFF) ||
+           (c >= 0xA960 && c <= 0xA97F) || (c >= 0xAC00 && c <= 0xD7FF) || (c >= 0xF900 && c <= 0xFAFF) ||
+           (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFFEF) || (c >= 0x20000 && c <= 0x3FFFF);
+}
+
+bool isSpace(char32_t c) { return c == 0 || c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0x3000; }
+
+/// s の i から始まる 1 文字
+char32_t cpAt(const std::string& s, size_t i) {
+    if (i >= s.size()) return 0;
+    const auto b = static_cast<unsigned char>(s[i]);
+    const int n = b < 0x80 ? 1 : b < 0xE0 ? 2 : b < 0xF0 ? 3 : 4;
+    char32_t c = n == 1 ? b : n == 2 ? (b & 0x1F) : n == 3 ? (b & 0x0F) : (b & 0x07);
+    for (int k = 1; k < n && i + k < s.size(); ++k) c = (c << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3F);
+    return c;
+}
+
+/// s の i の直前の 1 文字
+char32_t cpBefore(const std::string& s, size_t i) {
+    if (i == 0 || i > s.size()) return 0;
+    size_t k = i - 1;
+    while (k > 0 && (static_cast<unsigned char>(s[k]) & 0xC0) == 0x80) --k;
+    return cpAt(s, k);
+}
+
+/// 兄弟の境の向こうの文字: 文字列ならその端、改行は空白、ほかの行内要素（コード・リンクなど）は空白でない文字
+constexpr char32_t kOther = 0xFFFC;
+char32_t edgeOf(const Node& n, bool last) {
+    if (n.kind == NodeKind::Text) return n.text.empty() ? 0 : (last ? cpBefore(n.text, n.text.size()) : cpAt(n.text, 0));
+    if (n.kind == NodeKind::SoftBreak || n.kind == NodeKind::HardBreak) return ' ';
+    return kOther;
+}
+
+struct Mark {
+    size_t node;
+    size_t off;
+    char32_t before, after;
+};
+
+Node textNode(const Node& like, std::string text) {
+    Node t;
+    t.kind = NodeKind::Text;
+    t.text = std::move(text);
+    t.lineBegin = like.lineBegin;
+    t.lineEnd = like.lineEnd;
+    return t;
+}
+
+void closeIn(std::vector<Node>& ch) {
+    for (Node& c : ch) closeIn(c.children);
+    // 文字のまま残った "**"（ちょうど 2 つの * の並び）
+    std::vector<Mark> marks;
+    for (size_t i = 0; i < ch.size(); ++i) {
+        if (ch[i].kind != NodeKind::Text) continue;
+        const std::string& t = ch[i].text;
+        for (size_t k = 0; k + 1 < t.size();) {
+            if (t[k] != '*') { ++k; continue; }
+            size_t e = k;
+            while (e < t.size() && t[e] == '*') ++e;
+            if (e - k == 2) {
+                const char32_t before = k > 0 ? cpBefore(t, k) : (i > 0 ? edgeOf(ch[i - 1], true) : 0);
+                const char32_t after = e < t.size() ? cpAt(t, e) : (i + 1 < ch.size() ? edgeOf(ch[i + 1], false) : 0);
+                marks.push_back(Mark{i, k, before, after});
+            }
+            k = e;
+        }
+    }
+    if (marks.size() < 2) return;
+    std::vector<std::pair<Mark, Mark>> pairs;
+    for (size_t a = 0; a + 1 < marks.size(); ++a) {
+        const Mark& open = marks[a];
+        if (isSpace(open.after)) continue;
+        for (size_t b = a + 1; b < marks.size(); ++b) {
+            const Mark& close = marks[b];
+            if (isSpace(close.before)) continue;
+            if (close.node == open.node && close.off == open.off + 2) continue;   // 中が空
+            if (isCjk(open.before) || isCjk(open.after) || isCjk(close.before) || isCjk(close.after)) {
+                pairs.emplace_back(open, close);
+                a = b;
+            }
+            break;
+        }
+    }
+    // 後ろの組から置き換える（前の組の位置が動かない）
+    for (auto it = pairs.rbegin(); it != pairs.rend(); ++it) {
+        const Mark& o = it->first;
+        const Mark& c = it->second;
+        Node strong;
+        strong.kind = NodeKind::Strong;
+        strong.lineBegin = ch[o.node].lineBegin;
+        strong.lineEnd = ch[c.node].lineEnd;
+        std::vector<Node> repl;
+        const std::string& ot = ch[o.node].text;
+        const std::string& ct = ch[c.node].text;
+        if (o.off > 0) repl.push_back(textNode(ch[o.node], ot.substr(0, o.off)));
+        if (o.node == c.node) {
+            strong.children.push_back(textNode(ch[o.node], ot.substr(o.off + 2, c.off - o.off - 2)));
+        } else {
+            if (o.off + 2 < ot.size()) strong.children.push_back(textNode(ch[o.node], ot.substr(o.off + 2)));
+            for (size_t k = o.node + 1; k < c.node; ++k) strong.children.push_back(std::move(ch[k]));
+            if (c.off > 0) strong.children.push_back(textNode(ch[c.node], ct.substr(0, c.off)));
+        }
+        std::string tail = ct.substr(c.off + 2);
+        const Node closeNode = ch[c.node];
+        repl.push_back(std::move(strong));
+        if (!tail.empty()) repl.push_back(textNode(closeNode, std::move(tail)));
+        ch.erase(ch.begin() + static_cast<std::ptrdiff_t>(o.node), ch.begin() + static_cast<std::ptrdiff_t>(c.node) + 1);
+        ch.insert(ch.begin() + static_cast<std::ptrdiff_t>(o.node), std::make_move_iterator(repl.begin()),
+                  std::make_move_iterator(repl.end()));
+    }
+}
+
+} // namespace
+
+void closeCjkEmphasis(Node& root) { closeIn(root.children); }
+
+
+
 ParsedDocument parseMarkdown(const std::string& input) {
     ParsedDocument doc;
     std::string text = input;

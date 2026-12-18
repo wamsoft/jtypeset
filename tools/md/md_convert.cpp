@@ -38,12 +38,6 @@ namespace fs = std::filesystem;
 
 namespace {
 
-/// ブロックが BlockStyle（.block）を持つか（SectionBlock などは持たない）
-template <typename T, typename = void>
-struct HasBlockStyle : std::false_type {};
-template <typename T>
-struct HasBlockStyle<T, std::void_t<decltype(std::declval<T&>().block)>>
-    : std::is_same<std::decay_t<decltype(std::declval<T&>().block)>, block::BlockStyle> {};
 
 fs::path u8path(const std::string& s) {
 #if defined(__cpp_char8_t)
@@ -147,6 +141,7 @@ std::vector<std::string> Options::update(const Value& map) {
         else if (key == "line_height") lineHeight = v.asNumber(lineHeight);
         else if (key == "indent") indent = truthy(v);
         else if (key == "justify") justify = truthy(v);
+        else if (key == "cjk_emphasis") cjkEmphasis = truthy(v);
         else if (key == "toc") toc = truthy(v);
         else if (key == "toc_depth") tocDepth = static_cast<int>(v.asNumber(2));
         else if (key == "numbering") numbering = truthy(v);
@@ -767,6 +762,10 @@ struct Converter::Impl {
             if (data.isMap()) addWarnings(opts.update(data));
         }
         addWarnings(opts.update(overrides));
+        if (opts.cjkEmphasis) {
+            closeCjkEmphasis(doc.root);
+            for (auto& fn : doc.footnotes) closeCjkEmphasis(fn.second);
+        }
         setupFonts();
         setupStyles();
         setupMath();
@@ -1005,11 +1004,12 @@ struct Converter::Impl {
         block::ListBlock lb;
         lb.marker = ordered ? block::ListBlock::Marker::Numbered : block::ListBlock::Marker::Bullet;
         if (ordered) lb.startNumber = static_cast<int>(n.start);
+        lb.labelStyle = body;   // 記号・番号は本文の書式（項目が太字で始まっても番号は太字にしない）
         if (depth > 0) {
             // 入れ子は記号を字下げする（ラベル欄は行頭から始まるので、全角空白で押す）
             std::u16string bullet;
             for (int i = 0; i < depth; ++i) bullet += u"　";
-            bullet += depth == 1 ? u"◦" : u"‣";
+            bullet += depth == 1 ? u"◦" : u"▪";   // 同梱の Noto JP にある字（‣ は無い）
             lb.bullet = bullet;
         }
         lb.labelWidth = static_cast<Pt>(opts.size * (1.5 + 1.0 * depth));
@@ -1055,22 +1055,12 @@ struct Converter::Impl {
                 pstyle.firstLineIndent = 0.0f;   // 項目の続きの段落は字下げしない
                 blockNode(ch, k);
                 pstyle = saved;
-                indentBlocks(from, bodyIndent);
+                flow.indentFrom(from, bodyIndent);
             }
             cursor = a.afterItem;
         }
         block::ListBlock rest = sliceList(lb, cursor, lb.items.size());
         if (!rest.items.empty()) flow.addList(std::move(rest));
-    }
-
-    /// flow.blocks の from から後ろのブロックを行頭側に d だけ下げる
-    void indentBlocks(size_t from, Pt d) {
-        for (size_t i = from; i < flow.blocks.size(); ++i) {
-            std::visit([&](auto& b) {
-                using T = std::decay_t<decltype(b)>;
-                if constexpr (HasBlockStyle<T>::value) b.block.startIndent += d;
-            }, flow.blocks[i]);
-        }
     }
 
     static block::ListBlock sliceList(const block::ListBlock& lb, size_t a, size_t b) {
@@ -1232,21 +1222,34 @@ struct Converter::Impl {
         }
     }
 
+    /// 引用: 中のブロック（段落・リスト・コード・表・入れ子の引用…）をそのまま組み、全体を下げて左に線を引く。
+    /// 深い入れ子は kMaxQuoteIndent 段までしか下げない（行が無くならないように）
+    static constexpr int kMaxQuoteIndent = 8;
+    int quoteDepth_ = 0;
     void blockquote(const Node& n) {
-        std::vector<std::vector<Node>> paras;
-        collectParagraphs(n, paras);
-        for (const auto& children : paras) {
-            ParagraphStyle ps;
-            ps.lineHeight = static_cast<float>(opts.lineHeight);
-            ps.firstLineIndent = 0.0f;
-            if (!opts.justify) ps.align = Align::Start;
-            inl::Paragraph p = inlineParagraph(children, body, ps);
-            block::BlockStyle bs;
-            bs.background = Color{246, 246, 246, 255};
-            bs.padding = static_cast<Pt>(opts.size * 0.6);
-            bs.spaceAfter = static_cast<Pt>(opts.size * 0.4);
-            flow.addParagraph(std::move(p), bs);
+        const size_t from = flow.blocks.size();
+        const ParagraphStyle saved = pstyle;
+        pstyle.firstLineIndent = 0.0f;   // 引用の中の段落は一字下げしない
+        ++quoteDepth_;
+        for (size_t k = 0; k < n.children.size(); ++k) {
+            if (n.children[k].isInline()) {   // 段落を作らずに行内要素が直に並ぶとき
+                Node para;
+                para.kind = NodeKind::Paragraph;
+                while (k < n.children.size() && n.children[k].isInline()) para.children.push_back(n.children[k++]);
+                --k;
+                paragraphBlock(para);
+                continue;
+            }
+            blockNode(n.children, k);
         }
+        --quoteDepth_;
+        pstyle = saved;
+        if (quoteDepth_ >= kMaxQuoteIndent) return;
+        block::StartBar bar;
+        bar.offset = static_cast<Pt>(opts.size * 0.1);
+        bar.width = static_cast<Pt>(opts.size * 0.25);
+        bar.color = Color{208, 215, 222, 255};
+        flow.indentFrom(from, static_cast<Pt>(opts.size * 1.0), bar);
     }
 
     void html(const std::string& content) {

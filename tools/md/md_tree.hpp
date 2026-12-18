@@ -99,6 +99,14 @@ ParsedDocument parseMarkdown(const std::string& text);
 /// md4c で 1 つの文書を木にする（前処理なし。行範囲は text の行）
 Node parseBlocks(const std::string& text);
 
+/**
+ * 和文の強調を閉じる（markdown-cjk-friendly と同じ考え方）。CommonMark の flanking の規則では、
+ * `**「選択」**を` のように約物の直後に和字が続くと閉じにならず、`**` が文字のまま残る。
+ * 文字のまま残った `**` を前から順に組にし、組の内側か外側の隣に和字（かな・漢字・全角の約物など）があるものだけ
+ * 太字にする。開きの直後・閉じの直前が空白のものは組にしない。`*` 1 つ（斜体）は扱わない（`*start` のような書き方が多い）
+ */
+void closeCjkEmphasis(Node& root);
+
 /// HTML の文字参照（&amp; &#123; &#x1F600; など）を UTF-8 にする。知らない名前ならそのまま
 std::string decodeEntity(const std::string& entity);
 
