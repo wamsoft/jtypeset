@@ -15,6 +15,7 @@
 #include "typeset/text/char_class.hpp"
 #include "typeset/text/hyphenation.hpp"
 #include "typeset/text/line_break.hpp"
+#include "typeset/text/orientation.hpp"
 #include "typeset/text/utf.hpp"
 
 using namespace typeset;
@@ -225,6 +226,109 @@ TEST_CASE("vertical: dashes and leaders take the font's vertical forms when it h
         const inl::PlacedGlyph* dash = glyphOf(st, 1);
         REQUIRE(dash);
         CHECK_FALSE(dash->xform.isIdentity());
+    }
+}
+
+TEST_CASE("vertical orientation follows UAX #50") {
+    using text::CharOrientation;
+    // U / Tu: 正立（前の簡易表では横倒しだった記号を含む）
+    for (char32_t cp : {U'漢', U'あ', U'、', U'※', U'①', U'△', U'○', U'℃', U'§', U'±', U'×', U'Ⅻ', U'∞', U'‼', U'†'})
+        CHECK(text::getCharOrientation(cp) == CharOrientation::Upright);
+    // R: 横倒し（指差し・矢印は倒すと指す向きが縦組みに合う）
+    for (char32_t cp : {U'A', U'1', U'-', U'→', U'‐', U'☜', U'➡'})
+        CHECK(text::getCharOrientation(cp) == CharOrientation::Rotated);
+    // Tr と、縦組み用の字形を好む R: フォント次第
+    for (char32_t cp : {U'“', U'”', U'‘', U'’', U'「', U'（', U'ー', U'〈', U'—', U'…', U'＝', U'－', U'＜'})
+        CHECK(text::getCharOrientation(cp) == CharOrientation::UprightIfVerticalForm);
+    // 表の外（未割り当て・補助面の漢字）
+    CHECK(text::getCharOrientation(0x20000) == CharOrientation::Upright);
+    CHECK(text::getCharOrientation(0x0378) == CharOrientation::Rotated);
+
+    Fixture fx;
+    if (!fx.ok()) { MESSAGE("fonts not found; skipping"); return; }
+    auto glyphOf = [](const inl::ShapedText& st, uint32_t ci) -> const inl::PlacedGlyph* {
+        for (const inl::PlacedGlyph& g : st.glyphs)
+            if (g.charIndex == ci) return &g;
+        return nullptr;
+    };
+    const TextStyle ja = fx.style(10.0f);
+    {
+        // ※ △ は正立。「 」は Tr で Noto CJK が縦組み用の字形を持つので正立、→ は横倒し
+        const inl::ShapedText st = inl::shapeText(u"中※△「中」→", ja, fx.fonts, WritingMode::VerticalRl);
+        for (uint32_t ci : {1u, 2u, 3u, 5u}) {
+            const inl::PlacedGlyph* g = glyphOf(st, ci);
+            REQUIRE(g);
+            CHECK(g->xform.isIdentity());
+        }
+        const inl::PlacedGlyph* arrow = glyphOf(st, 6);
+        REQUIRE(arrow);
+        CHECK_FALSE(arrow->xform.isIdentity());
+        // 横倒しのベースラインは BASE の全角の字面枠（ideo −0.12em〜+0.88em）の中心を列の中心線に置く位置。
+        // hhea の帯の中点（−0.4325em）だと全角の記号が 0.05em 左に寄っていた
+        CHECK(arrow->block == doctest::Approx(-3.8f).epsilon(0.001));
+    }
+    {
+        // “ ” も Tr だが、Noto CJK は縦組み用の字形を持たない（和文の縦組みでは 〝〟 を使う）ので横倒し
+        const inl::ShapedText st = inl::shapeText(u"中“中”", ja, fx.fonts, WritingMode::VerticalRl);
+        for (uint32_t ci : {1u, 3u}) {
+            const inl::PlacedGlyph* g = glyphOf(st, ci);
+            REQUIRE(g);
+            CHECK_FALSE(g->xform.isIdentity());
+        }
+    }
+    {
+        // 縦組み用の字形を持たない欧文フォントでは “ ” は横倒し
+        TextStyle latin = ja;
+        latin.font.family = {"serif"};
+        const inl::ShapedText st = inl::shapeText(u"“a”", latin, fx.fonts, WritingMode::VerticalRl);
+        const inl::PlacedGlyph* q = glyphOf(st, 0);
+        REQUIRE(q);
+        CHECK_FALSE(q->xform.isIdentity());
+    }
+}
+
+TEST_CASE("quotes are Western in non-CJK runs and as an apostrophe between letters") {
+    Fixture fx;
+    if (!fx.ok()) { MESSAGE("fonts not found; skipping"); return; }
+    auto classOf = [](const inl::ShapedText& st, uint32_t ci) {
+        for (const inl::ShapedCluster& c : st.clusters)
+            if (c.charStart <= ci && ci < c.charEnd) return c.charClass;
+        return text::CharClass::Unknown;
+    };
+    TextStyle ja = fx.style(10.0f);
+    {
+        // 和文の区間: “ ” は括弧類。欧字に挟まれた ’ だけ欧文
+        const inl::ShapedText st = inl::shapeText(u"彼は“it’s”と", ja, fx.fonts, WritingMode::HorizontalTb);
+        CHECK(classOf(st, 2) == text::CharClass::OpenBracket);
+        CHECK(classOf(st, 5) == text::CharClass::Western);
+        CHECK(classOf(st, 7) == text::CharClass::CloseBracket);
+        const inl::ShapedText end = inl::shapeText(u"it’ 「’」", ja, fx.fonts, WritingMode::HorizontalTb);
+        CHECK(classOf(end, 2) == text::CharClass::CloseBracket);   // 後ろが欧字でない
+        CHECK(classOf(end, 5) == text::CharClass::CloseBracket);
+    }
+    {
+        // 英語の区間: 引用符はすべて欧文
+        TextStyle en = ja;
+        en.language = "en-US";
+        const inl::ShapedText st = inl::shapeText(u"“it’s” ‘a’", en, fx.fonts, WritingMode::HorizontalTb);
+        for (uint32_t ci : {0u, 3u, 5u, 7u, 9u}) CHECK(classOf(st, ci) == text::CharClass::Western);
+    }
+    {
+        // 段落の中で: 英語の区間の “ の前に和文の括弧の空き（半角）が入らず、和欧間の空きになる
+        TextStyle en = ja;
+        en.language = "en";
+        inl::Paragraph jaPara;
+        jaPara.runs = {inl::InlineRun{u"彼は“Hello”と", ja}};
+        inl::Paragraph enPara;
+        enPara.runs = {inl::InlineRun{u"彼は", ja}, inl::InlineRun{u"“Hello”", en}, inl::InlineRun{u"と", ja}};
+        jaPara.style.align = Align::Start;
+        enPara.style.align = Align::Start;
+        inl::ParagraphLayouter layouter(fx.fonts);
+        const auto a = layouter.layout(jaPara, WritingMode::HorizontalTb, inl::ConstantLineShape(400.0f));
+        const auto b = layouter.layout(enPara, WritingMode::HorizontalTb, inl::ConstantLineShape(400.0f));
+        REQUIRE(a.lines.size() == 1);
+        REQUIRE(b.lines.size() == 1);
+        CHECK(b.lines[0].naturalLength < a.lines[0].naturalLength);
     }
 }
 
