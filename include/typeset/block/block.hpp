@@ -3,6 +3,8 @@
 
 #include <map>
 #include <optional>
+#include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -18,6 +20,13 @@
 namespace typeset::block {
 
 enum class BreakKind : uint8_t { Auto, Column, Page };
+
+/// ブロックの行頭側に引く縦の線（Markdown の引用の線など）。ブロックが段・ページをまたげば、置いた段ごとに引く
+struct StartBar {
+    Pt offset = 0.0f;           ///< 段の行頭から線の始端まで（startIndent で下げる前の位置から）
+    Pt width = 2.0f;            ///< 線の太さ（行の方向）
+    Color color{208, 215, 222, 255};
+};
 
 /**
  * ブロック共通のスタイル（配置・改ページ制御）
@@ -35,6 +44,9 @@ struct BlockStyle {
     /// 行頭側の字下げ（pt）。ブロック全体を段の行頭側から下げて置く（行の長さもそのぶん縮む。背景・罫線・表も下がる）。
     /// 箇条書きの項目の中のコード・引用・表を、項目の本文の位置に揃えるときなど。段抜きのブロックには効かない
     Pt startIndent = 0.0f;
+    /// 行頭側に引く縦の線。ブロックの始まり（前のアキの後）から終わり（後ろのアキを含む）まで引く。
+    /// 続けて置いたブロックに同じ線があれば、つながって 1 本に見える
+    std::vector<StartBar> startBars;
 
     /// 相互参照のラベル。本文の `{ref:ラベル}` が番号（見出し・図・表）、`{page:ラベル}` がページ番号になる
     std::string label;
@@ -196,7 +208,9 @@ struct ListBlock {
     Marker marker = Marker::Bullet;
     std::u16string bullet = u"・";
     std::u16string numberSuffix = u".";     ///< Numbered のとき "1." の "."
-    int startNumber = 1;                    ///< Numbered の最初の項目の番号（途中で分けた続きは続きの番号から）
+    int startNumber = 1;
+    /// 記号・番号の文字。無ければ項目の先頭の文字の書式（先頭が太字なら番号も太字になる）
+    std::optional<TextStyle> labelStyle;                    ///< Numbered の最初の項目の番号（途中で分けた続きは続きの番号から）
     Pt labelWidth = 0.0f;                   ///< 0 なら 1.5em（本文サイズ基準）
     Pt gap = 0.0f;
     Pt itemGap = 0.0f;                      ///< 項目間のアキ
@@ -233,6 +247,15 @@ struct IndexBlock {
 using Block = std::variant<ParagraphBlock, HeadingBlock, RuleBlock, SpacerBlock, LabeledBlock,
                            SectionBlock, ImageBlock, TableBlock, ListBlock, TocBlock, ObjectBlock, IndexBlock>;
 
+/// ブロックの型が BlockStyle（.block）を持つか
+template <typename T, typename = void>
+struct HasBlockStyle : std::false_type {};
+template <typename T>
+struct HasBlockStyle<T, std::void_t<decltype(std::declval<T&>().block)>>
+    : std::is_same<std::decay_t<decltype(std::declval<T&>().block)>, BlockStyle> {};
+template <typename T>
+inline constexpr bool hasBlockStyle = HasBlockStyle<T>::value;
+
 struct Flow {
     std::vector<Block> blocks;
 
@@ -250,6 +273,24 @@ struct Flow {
         blocks.push_back(std::move(h));
     }
     void addList(ListBlock list) { blocks.push_back(std::move(list)); }
+
+    /**
+     * blocks[first] から後ろを行頭側に d だけ下げる（BlockStyle::startIndent。中の縦の線も一緒に動かす）。
+     * bar があれば、下げる前の位置からの縦の線として足す。入れ子の中身（箇条書きの項目の中・引用の中）を
+     * 組んだあとで、まとめて下げるのに使う。SectionBlock など BlockStyle を持たないものは飛ばす
+     */
+    void indentFrom(size_t first, Pt d, const std::optional<StartBar>& bar = std::nullopt) {
+        for (size_t i = first; i < blocks.size(); ++i) {
+            std::visit([&](auto& b) {
+                if constexpr (hasBlockStyle<std::decay_t<decltype(b)>>) {
+                    b.block.startIndent += d;
+                    for (StartBar& sb : b.block.startBars) sb.offset += d;
+                    if (bar) b.block.startBars.push_back(*bar);
+                }
+            }, blocks[i]);
+        }
+    }
+
     void addToc(TocBlock toc) { blocks.push_back(std::move(toc)); }
     void addIndex(IndexBlock idx) { blocks.push_back(std::move(idx)); }
     void addLabeled(inl::Paragraph label, inl::Paragraph body, Pt labelWidth, Pt gap = 0.0f,

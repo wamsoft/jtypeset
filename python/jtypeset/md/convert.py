@@ -106,6 +106,7 @@ class Options:
     line_height: float = 1.75
     indent: bool = True               # 段落の一字下げ
     justify: bool = True
+    cjk_emphasis: bool = True         # 和文の中で閉じなかった ** を太字にする（close_cjk_emphasis）
     toc: bool = False                 # 先頭に目次（本文の [toc] でも置ける）
     toc_depth: int = 2
     numbering: bool = True            # 見出しの採番
@@ -229,6 +230,124 @@ def _parse_hex_color(value: Any) -> Optional[Tuple[int, int, int]]:
     return ((c >> 16) & 255, (c >> 8) & 255, c & 255)
 
 
+def _is_cjk(c: str) -> bool:
+    o = ord(c)
+    return (0x1100 <= o <= 0x11FF or 0x2E80 <= o <= 0x2FFF or 0x3000 <= o <= 0x303F or 0x3040 <= o <= 0x30FF
+            or 0x3100 <= o <= 0x31FF or 0x3200 <= o <= 0x9FFF or 0xA960 <= o <= 0xA97F or 0xAC00 <= o <= 0xD7FF
+            or 0xF900 <= o <= 0xFAFF or 0xFE30 <= o <= 0xFE4F or 0xFF00 <= o <= 0xFFEF or 0x20000 <= o <= 0x3FFFF)
+
+
+def _is_space(c: str) -> bool:
+    return c == "" or c in " \t\n\r\u3000"
+
+
+_OTHER = "\ufffc"   # 文字以外の行内要素（コード・リンクの開き閉じなど）の隣
+
+
+def _close_cjk_inline(children: List[Token]) -> List[Token]:
+    """行内の token 列で、文字のまま残った ** を組にして strong_open / strong_close にする"""
+    # 隣り合う text をまとめる（** が別の token に分かれていることがある）
+    merged: List[Token] = []
+    for t in children:
+        if t.type == "text" and merged and merged[-1].type == "text":
+            merged[-1].content += t.content
+        else:
+            merged.append(t)
+    children = merged
+    depth = []
+    d = 0
+    for t in children:
+        if t.nesting < 0:
+            d -= 1
+        depth.append(d)
+        if t.nesting > 0:
+            d += 1
+
+    def edge(i: int, last: bool) -> str:
+        if i < 0 or i >= len(children):
+            return ""
+        t = children[i]
+        if t.type == "text":
+            return (t.content[-1] if last else t.content[0]) if t.content else ""
+        if t.type in ("softbreak", "hardbreak"):
+            return " "
+        return _OTHER
+
+    marks = []   # (token, offset, before, after, depth)
+    for i, t in enumerate(children):
+        if t.type != "text":
+            continue
+        s = t.content
+        k = 0
+        while k < len(s):
+            if s[k] != "*":
+                k += 1
+                continue
+            e = k
+            while e < len(s) and s[e] == "*":
+                e += 1
+            if e - k == 2:
+                before = s[k - 1] if k > 0 else edge(i - 1, True)
+                after = s[e] if e < len(s) else edge(i + 1, False)
+                marks.append((i, k, before, after, depth[i]))
+            k = e
+    pairs = []
+    a = 0
+    while a + 1 < len(marks):
+        o = marks[a]
+        if _is_space(o[3]):
+            a += 1
+            continue
+        for b in range(a + 1, len(marks)):
+            c = marks[b]
+            if _is_space(c[2]):
+                continue
+            if c[0] == o[0] and c[1] == o[1] + 2:
+                continue   # 中が空
+            # 開きと閉じが同じ入れ子の中にあること（リンクなどをまたがない）
+            same = c[4] == o[4] and all(depth[x] >= o[4] for x in range(o[0], c[0] + 1))
+            if same and any(_is_cjk(x) for x in (o[2], o[3], c[2], c[3]) if x):
+                pairs.append((o, c))
+                a = b
+            break
+        a += 1
+    # 後ろの組から置き換える（前の組の位置が動かない）
+    for o, c in reversed(pairs):
+        oi, ooff = o[0], o[1]
+        ci, coff = c[0], c[1]
+        ot = children[oi]
+        ct = children[ci]
+        so = Token("strong_open", "strong", 1, markup="**")
+        sc = Token("strong_close", "strong", -1, markup="**")
+        def text(s: str) -> List[Token]:
+            if not s:
+                return []
+            tk = Token("text", "", 0)
+            tk.content = s
+            return [tk]
+        if oi == ci:
+            s = ot.content
+            repl = text(s[:ooff]) + [so] + text(s[ooff + 2:coff]) + [sc] + text(s[coff + 2:])
+            children[oi:oi + 1] = repl
+        else:
+            head = text(ot.content[:ooff]) + [so] + text(ot.content[ooff + 2:])
+            tail = text(ct.content[:coff]) + [sc] + text(ct.content[coff + 2:])
+            children[ci:ci + 1] = tail
+            children[oi:oi + 1] = head
+    return children
+
+
+def close_cjk_emphasis(tokens: List[Token]) -> None:
+    """和文の強調を閉じる（markdown-cjk-friendly と同じ考え方。C++ 版の closeCjkEmphasis と同じ規則）。
+    CommonMark の flanking の規則では、`**「選択」**を` のように約物の直後に和字が続くと閉じにならず、
+    `**` が文字のまま残る。文字のまま残った `**` を前から順に組にし、組の内側か外側の隣に和字（かな・漢字・
+    全角の約物など）があるものだけ太字にする。開きの直後・閉じの直前が空白のものは組にしない。
+    `*` 1 つ（斜体）は扱わない（`*start` のような書き方が多い）"""
+    for t in tokens:
+        if t.type == "inline" and t.children:
+            t.children = _close_cjk_inline(t.children)
+
+
 def make_markdown() -> MarkdownIt:
     md = MarkdownIt("commonmark", {"typographer": False, "html": True})
     md.enable(["table", "strikethrough"])
@@ -253,6 +372,7 @@ class Converter:
         self.warnings: List[str] = []
         self.footnote_defs: Dict[int, List[Token]] = {}
         self.flow = ts.Flow()
+        self._quote_depth = 0
 
     # ---- 準備 ----
 
@@ -451,6 +571,8 @@ class Converter:
                     self.opts.update(data)
                 break
         self.opts.update(self.overrides)
+        if self.opts.cjk_emphasis:
+            close_cjk_emphasis(tokens)
         self._setup_fonts()
         self._setup_styles()
         self._setup_math()
@@ -520,7 +642,9 @@ class Converter:
 
     # ---- ブロック ----
 
-    def _blocks(self, tokens: List[Token], start: int, end: int) -> None:
+    def _blocks(self, tokens: List[Token], start: int, end: int, list_depth: int = 0, indent: float = 0.0) -> None:
+        """tokens[start:end] のブロックを組む。箇条書きは list_depth の段で（項目の中の入れ子）、
+        ほかのブロックは indent だけ下げる（項目の中のブロックを項目の本文の位置へ）"""
         i = start
         while i < end:
             t = tokens[i]
@@ -530,37 +654,47 @@ class Converter:
                     break   # 脚注定義は本文の末尾。ここで終わり
                 i += 1
                 continue
-            if typ == "heading_open":
-                i = self._heading(tokens, i)
-            elif typ == "paragraph_open":
-                i = self._paragraph_block(tokens, i)
-            elif typ in ("bullet_list_open", "ordered_list_open"):
-                i = self._list(tokens, i, 0)
-            elif typ in ("fence", "code_block"):
-                lang = (t.info or "").strip().split(" ")[0] if typ == "fence" else ""
-                if lang == "mermaid" and self._mermaid_block(t.content):
-                    i += 1
-                    continue
-                self._code(t.content, lang)
-                i += 1
-            elif typ == "table_open":
-                i = self._table(tokens, i)
-            elif typ == "blockquote_open":
-                i = self._blockquote(tokens, i)
-            elif typ == "hr":
-                bs = ts.BlockStyle()
-                bs.space_before = self.opts.size * 0.8
-                bs.space_after = self.opts.size * 0.8
-                self.flow.add_rule(0.5, ts.Color(0, 0, 0, 255), bs)
-                i += 1
-            elif typ == "html_block":
-                self._html(t.content)
-                i += 1
-            elif typ in ("math_block", "math_block_label", "math_block_eqno"):
-                self._math_block(t.content, t.info if typ != "math_block" else "")
-                i += 1
-            else:
-                i += 1
+            if typ in ("bullet_list_open", "ordered_list_open"):
+                i = self._list(tokens, i, list_depth)
+                continue
+            first = self.flow.size
+            i = self._block(tokens, i)
+            if indent:
+                self.flow.indent_from(first, indent)
+
+    def _block(self, tokens: List[Token], i: int) -> int:
+        """tokens[i] から 1 つのブロックを組み、次の位置を返す"""
+        t = tokens[i]
+        typ = t.type
+        if typ == "heading_open":
+            return self._heading(tokens, i)
+        if typ == "paragraph_open":
+            return self._paragraph_block(tokens, i)
+        if typ in ("bullet_list_open", "ordered_list_open"):
+            return self._list(tokens, i, 0)
+        if typ in ("fence", "code_block"):
+            lang = (t.info or "").strip().split(" ")[0] if typ == "fence" else ""
+            if lang == "mermaid" and self._mermaid_block(t.content):
+                return i + 1
+            self._code(t.content, lang)
+            return i + 1
+        if typ == "table_open":
+            return self._table(tokens, i)
+        if typ == "blockquote_open":
+            return self._blockquote(tokens, i)
+        if typ == "hr":
+            bs = ts.BlockStyle()
+            bs.space_before = self.opts.size * 0.8
+            bs.space_after = self.opts.size * 0.8
+            self.flow.add_rule(0.5, ts.Color(0, 0, 0, 255), bs)
+            return i + 1
+        if typ == "html_block":
+            self._html(t.content)
+            return i + 1
+        if typ in ("math_block", "math_block_label", "math_block_eqno"):
+            self._math_block(t.content, t.info if typ != "math_block" else "")
+            return i + 1
+        return i + 1
 
     def _close_index(self, tokens: List[Token], i: int, open_type: str) -> int:
         """tokens[i] が open のとき、対応する close の位置"""
@@ -625,14 +759,18 @@ class Converter:
         end = self._close_index(tokens, i, tokens[i].type)
         lb = ts.ListBlock()
         lb.marker = ts.ListMarker.NUMBERED if ordered else ts.ListMarker.BULLET
+        if ordered:
+            lb.start_number = int(tokens[i].attrs.get("start", 1) or 1)
+        lb.label_style = self.body   # 記号・番号は本文の書式（項目が太字で始まっても番号は太字にしない）
         if depth > 0:
-            # 入れ子は記号を字下げする（ラベル欄は行頭から始まるので、全角空白で押す）
-            lb.bullet = "　" * depth + ("◦" if depth == 1 else "‣")
-            lb.label_width = self.opts.size * (1.5 + 1.0 * depth)
+            # 入れ子は記号を字下げする（ラベル欄は行頭から始まるので、全角空白で押す）。‣ は同梱の Noto JP に無い
+            lb.bullet = "　" * depth + ("◦" if depth == 1 else "▪")
+        lb.label_width = self.opts.size * (1.5 + 1.0 * depth)
         lb.item_gap = self.opts.size * 0.15
         lb.block.space_before = self.opts.size * (0.3 if depth == 0 else 0.1)
         lb.block.space_after = self.opts.size * (0.5 if depth == 0 else 0.1)
-        nested: List[Tuple[int, int]] = []   # (項目番号の後に置く, トークン位置)
+        # 項目の中のブロック: (この番号の項目の後に置く, 項目の中の始まり, 項目の終わり)
+        after: List[Tuple[int, int, int]] = []
         items: List[Any] = []                 # pybind の vector 属性はコピーを返すので、集めてから代入する
         j = i + 1
         item_pstyle = ts.ParagraphStyle()
@@ -644,42 +782,40 @@ class Converter:
             t = tokens[j]
             if t.type == "list_item_open":
                 item_end = self._close_index(tokens, j, "list_item_open")
+                # 項目の本文: 先頭から続く段落（改行でつなぐ）。最初のブロックから後ろは項目の後ろに置く
                 runs: List[Token] = []
                 k = j + 1
-                sub_lists: List[int] = []
-                while k < item_end:
-                    tk = tokens[k]
-                    if tk.type == "paragraph_open":
-                        runs.extend(tokens[k + 1].children or [])
-                        if k + 3 < item_end and tokens[k + 3].type == "paragraph_open":
-                            runs.append(Token("hardbreak", "br", 0))
-                        k += 3
-                    elif tk.type in ("bullet_list_open", "ordered_list_open"):
-                        sub_lists.append(k)
-                        k = self._close_index(tokens, k, tk.type) + 1
-                    else:
-                        k += 1
+                while k < item_end and tokens[k].type == "paragraph_open":
+                    if runs:
+                        runs.append(Token("hardbreak", "br", 0))
+                    runs.extend(tokens[k + 1].children or [])
+                    k += 3
                 items.append(self._inline(runs, self.body, item_pstyle))
-                for k in sub_lists:
-                    nested.append((len(items), k))
+                if k < item_end:
+                    after.append((len(items), k, item_end))
                 j = item_end + 1
             else:
                 j += 1
         lb.items = items
-        # 入れ子の箇条書きは、その項目までを 1 ブロック、入れ子、残りを次のブロックと分けて置く
-        if not nested:
+        if not after:
             self.flow.add_list(lb)
-        else:
-            cursor = 0
-            for after_item, k in nested:
-                part = self._slice_list(lb, cursor, after_item)
-                if len(part.items):
-                    self.flow.add_list(part)
-                self._list(tokens, k, depth + 1)
-                cursor = after_item
-            rest = self._slice_list(lb, cursor, len(items))
-            if len(rest.items):
-                self.flow.add_list(rest)
+            return end + 1
+        # その項目までを 1 ブロック、項目の中のブロック、残りを次のブロックと分けて置く。
+        # 入れ子の列は記号の字下げで、ほかのブロックは項目の本文の位置（ラベル欄の後ろ）まで下げる
+        body_indent = lb.label_width + lb.gap
+        cursor = 0
+        for after_item, k, item_end in after:
+            part = self._slice_list(lb, cursor, after_item)
+            if len(part.items):
+                self.flow.add_list(part)
+            saved = self.pstyle.first_line_indent
+            self.pstyle.first_line_indent = 0.0   # 項目の続きの段落は字下げしない
+            self._blocks(tokens, k, item_end, list_depth=depth + 1, indent=body_indent)
+            self.pstyle.first_line_indent = saved
+            cursor = after_item
+        rest = self._slice_list(lb, cursor, len(items))
+        if len(rest.items):
+            self.flow.add_list(rest)
         return end + 1
 
     @staticmethod
@@ -688,6 +824,8 @@ class Converter:
         part.marker = lb.marker
         part.bullet = lb.bullet
         part.number_suffix = lb.number_suffix
+        part.start_number = lb.start_number + min(a, len(lb.items))   # 番号は続きから
+        part.label_style = lb.label_style
         part.label_width = lb.label_width
         part.gap = lb.gap
         part.item_gap = lb.item_gap
@@ -828,26 +966,25 @@ class Converter:
         self.flow.add_table(tb)
         return end + 1
 
+    # 深い入れ子は QUOTE_MAX_INDENT 段までしか下げない（行が無くならないように）
+    QUOTE_MAX_INDENT = 8
+
     def _blockquote(self, tokens: List[Token], i: int) -> int:
+        """引用: 中のブロック（段落・リスト・コード・表・入れ子の引用…）をそのまま組み、全体を下げて左に線を引く"""
         end = self._close_index(tokens, i, "blockquote_open")
-        j = i + 1
-        while j < end:
-            t = tokens[j]
-            if t.type == "paragraph_open":
-                ps = ts.ParagraphStyle()
-                ps.line_height = self.opts.line_height
-                ps.first_line_indent = 0.0
-                if not self.opts.justify:
-                    ps.align = ts.Align.START
-                p = self._inline(tokens[j + 1].children or [], self.body, ps)
-                bs = ts.BlockStyle()
-                bs.background = ts.Color(246, 246, 246, 255)
-                bs.padding = self.opts.size * 0.6
-                bs.space_after = self.opts.size * 0.4
-                self.flow.add_paragraph(p, bs)
-                j += 3
-            else:
-                j += 1
+        first = self.flow.size
+        saved = self.pstyle.first_line_indent
+        self.pstyle.first_line_indent = 0.0   # 引用の中の段落は一字下げしない
+        self._quote_depth += 1
+        self._blocks(tokens, i + 1, end)
+        self._quote_depth -= 1
+        self.pstyle.first_line_indent = saved
+        if self._quote_depth < self.QUOTE_MAX_INDENT:
+            bar = ts.StartBar()
+            bar.offset = self.opts.size * 0.1
+            bar.width = self.opts.size * 0.25
+            bar.color = ts.Color(208, 215, 222, 255)
+            self.flow.indent_from(first, self.opts.size * 1.0, bar)
         return end + 1
 
     def _html(self, content: str) -> None:
