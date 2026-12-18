@@ -119,7 +119,11 @@ public:
     Converter(const Converter&) = delete;
     Converter& operator=(const Converter&) = delete;
 
-    /// Markdown（UTF-8）→ Flow
+    /**
+     * Markdown（UTF-8）→ Flow。何度呼んでもよい（エディタのプレビューで書き換えのたびに変換し直すなど）。呼ぶたびに
+     * 前の Flow・行範囲・警告を捨て、設定を構築時のものに戻してから front matter と overrides を当て直す。フォントは
+     * 前と同じキー・同じ指定なら開いたものをそのまま使う
+     */
     const block::Flow& convert(const std::string& markdown);
     /// ページ列に組む
     std::vector<page::Page> layout();

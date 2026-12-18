@@ -460,6 +460,7 @@ bool linksToNetwork(const std::string& path) {
 
 struct Converter::Impl {
     Options opts;
+    Options initialOpts;   ///< 構築時の設定（convert のたびにここから front matter と overrides を当て直す）
     Value overrides;
     std::string baseDir;
     Safety safety;
@@ -484,6 +485,9 @@ struct Converter::Impl {
     int footnoteCount = 0;
     static constexpr int kMaxFootnotes = 10000;
     std::map<std::string, int> slugCount;   ///< 見出しの slug の重複（2 つ目から -1, -2 …）
+    /// 読んだ・宣言したフォント（キー → パスと指定）。convert をもう一度呼んだとき、同じものは開き直さない
+    std::map<std::string, std::string> fontSpecs;
+    bool fontsChanged = false;   ///< 前の convert から差し替えたフォントがある（シェイピングのキャッシュを捨てる）
 
     TextStyle textStyle(const std::vector<std::string>& family, double size) const {
         TextStyle s;
@@ -551,6 +555,11 @@ struct Converter::Impl {
                     warnings.push_back("font not found: " + path);
                     continue;
                 }
+                const std::string k = key.empty() ? full : key;
+                if (reuseFont(k, fontSpec(full, index, f))) {
+                    loaded[key.empty() ? path : key] = true;
+                    continue;
+                }
                 font::FontDeclaration d;
                 d.key = key.empty() ? full : key;
                 d.path = full;
@@ -562,6 +571,8 @@ struct Converter::Impl {
                 if (itv && !itv->isNull()) d.italic = itv->asBool();
                 if (langV) d.languages = langV->asStringList();
                 fonts.declare(std::move(d));
+                loaded[key.empty() ? path : key] = true;
+            } else if (reuseFont(key.empty() ? full : key, fontSpec(full, index, Value()))) {
                 loaded[key.empty() ? path : key] = true;
             } else if (!loadFont(full, key, index)) {
                 warnings.push_back("font not loaded: " + path);
@@ -578,7 +589,7 @@ struct Converter::Impl {
             for (const std::string& cand : defaultFontCandidates(key)) {
                 std::string full = isAbsolute(cand) ? cand : joinPath(baseDir, cand);
                 if (!fileOk(full)) full = fileOk(cand) ? cand : std::string();
-                if (!full.empty() && loadFont(full, key, 0)) {
+                if (!full.empty() && (reuseFont(key, fontSpec(full, 0, Value())) || loadFont(full, key, 0))) {
                     loaded[key] = true;
                     break;
                 }
@@ -591,6 +602,7 @@ struct Converter::Impl {
                 std::string full = isAbsolute(cand) ? cand : joinPath(baseDir, cand);
                 if (!fileOk(full)) full = fileOk(cand) ? cand : std::string();
                 if (!full.empty()) {
+                    if (reuseFont(std::string(key) + "-bold", fontSpec(full, 0, Value(), "bold"))) break;
                     font::FontDeclaration d;
                     d.key = std::string(key) + "-bold";
                     d.path = full;
@@ -615,6 +627,33 @@ struct Converter::Impl {
         std::string bytes;
         if (!readFile(path, bytes)) return false;
         return static_cast<bool>(fonts.loadMemory(key.empty() ? path : key, bytes.data(), bytes.size(), index));
+    }
+
+    /// フォントの指定の要約（パス・番号・宣言の中身）。同じ要約なら同じ face になる
+    static std::string fontSpec(const std::string& full, int index, const Value& f, const char* extra = "") {
+        std::string s = full + '\n' + std::to_string(index) + '\n' + extra;
+        if (f.isMap()) {
+            for (const char* k : {"family", "weight", "italic", "languages", "lazy"}) {
+                const Value* v = f.get(k);
+                if (!v) continue;
+                s += std::string("\n") + k + '=';
+                if (v->isList()) {
+                    for (const std::string& x : v->asStringList()) s += x + ',';
+                } else {
+                    s += v->asString();
+                }
+            }
+        }
+        return s;
+    }
+
+    /// キー key に前の convert で同じ指定のフォントを用意してあれば true（開き直さない）。違えば記録して false
+    bool reuseFont(const std::string& key, const std::string& spec) {
+        auto it = fontSpecs.find(key);
+        if (it != fontSpecs.end() && it->second == spec && fonts.has(key)) return true;
+        if (it != fontSpecs.end()) fontsChanged = true;
+        fontSpecs[key] = spec;
+        return false;
     }
 
     void tune(ParagraphStyle& ps) const {
@@ -758,7 +797,17 @@ struct Converter::Impl {
     // ---- 文書 ----
 
     void convert(const std::string& text) {
+        // もう一度呼ばれたときのために、前の結果と、設定に当てた front matter・overrides を戻す（フォントは残す）
+        opts = initialOpts;
+        warnings.clear();
+        flow = block::Flow{};
+        sources.clear();
+        slugCount.clear();
+        registry.reset();
+        mermaid = false;
         footnoteCount = 0;
+        footnoteDepth = 0;
+        fontsChanged = false;
         doc = parseMarkdown(text);
         if (doc.hasFrontMatter) {
             std::vector<std::string> errs;
@@ -768,6 +817,7 @@ struct Converter::Impl {
         }
         addWarnings(opts.update(overrides));
         setupFonts();
+        if (fontsChanged) shapeCache = std::make_shared<inl::ShapeCache>();
         setupStyles();
         setupMath();
         setupMermaid();
@@ -1684,6 +1734,7 @@ bool reachesNetwork(const std::string& path) {
 Converter::Converter(Options options, std::string baseDir, Value overrides, Safety safety)
     : impl_(std::make_unique<Impl>()) {
     impl_->opts = std::move(options);
+    impl_->initialOpts = impl_->opts;
     impl_->baseDir = std::move(baseDir);
     impl_->overrides = std::move(overrides);
     impl_->safety = safety;
