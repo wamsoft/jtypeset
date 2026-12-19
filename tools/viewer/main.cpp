@@ -253,7 +253,11 @@ Document loadDocument(const std::string& path, const LoadOptions& lo) {
     for (const std::string& w : d.conv->warnings()) err("md_viewer: warning: " + w);
 
     d.baseMaster = d.conv->pageSequence().master;
-    if (d.baseMaster.writingMode != WritingMode::HorizontalTb) err("md_viewer: 縦組みはまだ扱わないので横組みで組みます");
+    // 試作のビューワーは横組みだけ描く（縦組みの連続モードは view::renderColumns。mdyomu が使う）
+    if (d.baseMaster.writingMode != WritingMode::HorizontalTb) {
+        err("md_viewer: 縦組みはまだ扱わないので横組みで組みます");
+        d.baseMaster.writingMode = WritingMode::HorizontalTb;
+    }
     if (d.baseMaster.columns != 1) err("md_viewer: 段組はまだ扱わないので 1 段で組みます");
     relayoutFull(d, lo);
 

@@ -10,10 +10,11 @@
 /**
  * view/document_text — 連続モードの文書（page::ContinuousDocument）の中のテキストとのやりとり
  * （ビューワー化検討.md §6）。点 → 文字、選択範囲の矩形とテキスト、リンクの当たり判定、文書内リンクの行き先、
- * 検索、組み直しの前後で同じ所を見せるための位置の控え。座標はすべて文書座標（pt。ブロックの top を足したもの）。
+ * 検索、組み直しの前後で同じ所を見せるための位置の控え。点と矩形は文書座標（pt）。
  *
- * 横組みの文書を前提にする（ブロックは y の昇順に隙間なく並ぶ）。柱・ノンブル（Role::Running）と
- * リストのラベル（Role::Label）は選択・検索の対象にしない
+ * ブロックは行送り方向に隙間なく並ぶ。「位置」（y と書いた引数・戻り値）は行送り方向の位置で、横組みは y、
+ * 縦組み（右から左）は右端からの距離（文書座標の x は右端が 0 で左へ負なので −x。positionOf）。
+ * 柱・ノンブル（Role::Running）とリストのラベル（Role::Label）は選択・検索の対象にしない
  */
 namespace typeset::view {
 
@@ -37,7 +38,10 @@ struct TextRange {
     TextPos end;
 };
 
-/// 文書座標の y を含むブロック（文書の外は最初・最後のブロック）。ブロックが無ければ 0
+/// 文書座標の点の行送り方向の位置（横組みは y、縦組みは −x）
+double positionOf(const page::ContinuousDocument& doc, Point p);
+
+/// 位置 y を含むブロック（文書の外は最初・最後のブロック）。ブロックが無ければ 0
 size_t blockAt(const page::ContinuousDocument& doc, double y);
 
 /**
@@ -46,7 +50,7 @@ size_t blockAt(const page::ContinuousDocument& doc, double y);
  */
 std::optional<TextPos> hitText(const page::ContinuousDocument& doc, Point p);
 
-/// 選択範囲 [a, b)（順不同）の矩形（文書座標。行ごと）。y0..y1 に掛かるブロックの分だけ出す
+/// 選択範囲 [a, b)（順不同）の矩形（文書座標。行ごと）。位置 y0..y1 に掛かるブロックの分だけ出す
 void selectionRects(const page::ContinuousDocument& doc, TextPos a, TextPos b, double y0, double y1,
                     std::vector<Rect>& out);
 
@@ -72,7 +76,7 @@ std::optional<LinkHit> linkAt(const page::ContinuousDocument& doc, Point p);
 /// ブロックの中のリンク（段落の順）
 std::vector<LinkHit> linksIn(const page::ContinuousDocument& doc, size_t block);
 
-/// 文書内リンクの名前（先頭の # は除く）→ 文書座標の y。無ければ nullopt
+/// 文書内リンクの名前（先頭の # は除く）→ 位置。無ければ nullopt
 std::optional<double> anchorPosition(const page::ContinuousDocument& doc, const std::string& name);
 
 /// 検索（UTF-16 の部分一致。ignoreCase なら ASCII と全角英字の大文字小文字を区別しない）。文書の順
@@ -81,7 +85,8 @@ std::vector<TextRange> findText(const page::ContinuousDocument& doc, const std::
 
 /**
  * 組み直しの前後で同じ所を見せるための位置の控え（ビューワー化検討.md §6.4）。
- * 「表示の上端 y 以降で最初の行」を (ブロック, 段落の通し番号, 行頭の文字, 上端から行までの距離) で覚える。
+ * 「表示の始端の位置 y 以降で最初の行」を (ブロック, 段落の通し番号, 行頭の文字, 始端から行までの距離) で覚える
+ * （縦組みなら表示の右端から左へ）。
  * 段落の無いブロック（画像・図）ではブロックの中の比率で覚える
  */
 struct ScrollAnchor {
@@ -90,13 +95,13 @@ struct ScrollAnchor {
     size_t blockIndex = 0;      ///< Flow のブロック（BlockResult::blockIndex）
     size_t para = static_cast<size_t>(-1);   ///< BlockResult::paragraphs の添字（無ければ比率）
     size_t ch = 0;              ///< 行頭の文字
-    double offset = 0.0;        ///< 行の中心線 − 表示の上端（pt）
+    double offset = 0.0;        ///< 行の中心線の位置 − 表示の始端の位置（pt）
     double ratio = 0.0;         ///< 段落の無いブロックでの (y − top) / height
 };
 
 ScrollAnchor scrollAnchorAt(const page::ContinuousDocument& doc, double y);
 
-/// 控えた位置が同じ距離に来る表示の上端（組み直した文書で）。見つからなければ nullopt
+/// 控えた位置が同じ距離に来る表示の始端の位置（組み直した文書で）。見つからなければ nullopt
 std::optional<double> resolveScrollAnchor(const page::ContinuousDocument& doc, const ScrollAnchor& a);
 
 } // namespace typeset::view

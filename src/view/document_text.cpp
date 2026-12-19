@@ -20,9 +20,19 @@ bool selectable(const PlacedParagraph& pp) {
 size_t paraStart(const PlacedParagraph& pp) { return pp.frag.charStart; }
 size_t paraEnd(const PlacedParagraph& pp) { return pp.frag.charEnd; }
 
-Rect offsetRect(Rect r, double top) {
-    r.y = static_cast<Pt>(r.y + top);
+bool vertical(const ContinuousDocument& doc) { return isVertical(doc.writingMode); }
+
+/// ブロックの局所座標の矩形 → 文書座標（横組みは y に top を足し、縦組みは x から top を引く）
+Rect toDocument(const ContinuousDocument& doc, Rect r, double top) {
+    if (vertical(doc)) r.x = static_cast<Pt>(r.x - top);
+    else r.y = static_cast<Pt>(r.y + top);
     return r;
+}
+
+/// 文書座標の点 → ブロックの局所座標
+Point toLocal(const ContinuousDocument& doc, Point p, double top) {
+    if (vertical(doc)) return Point{static_cast<Pt>(p.x + top), p.y};
+    return Point{p.x, static_cast<Pt>(p.y - top)};
 }
 
 Rect unite(const Rect& a, const Rect& b) {
@@ -39,8 +49,11 @@ Rect paragraphBounds(const PlacedParagraph& pp) {
     for (size_t li = 0; li < f.lines.size(); ++li) {
         const Point lo = inl::lineOriginOf(f, pp.writingMode, pp.origin, li);
         const Pt half = f.linePitch * 0.5f;
-        Rect line{lo.x, lo.y - half - f.lines[li].extraBefore, std::max(f.lines[li].length, 1.0f),
-                  f.linePitch + f.lines[li].extraBefore + f.lines[li].extraAfter};
+        const Pt extent = f.linePitch + f.lines[li].extraBefore + f.lines[li].extraAfter;
+        // 縦組み（右から左）は行送りの前（extraBefore）が右
+        Rect line = isVertical(pp.writingMode)
+                        ? Rect{lo.x - half - f.lines[li].extraAfter, lo.y, extent, std::max(f.lines[li].length, 1.0f)}
+                        : Rect{lo.x, lo.y - half - f.lines[li].extraBefore, std::max(f.lines[li].length, 1.0f), extent};
         r = unite(r, line);
         for (const Rect& c : inl::rectsFor(f, pp.writingMode, pp.origin, f.lines[li].charStart, f.lines[li].charEnd))
             r = unite(r, c);
@@ -71,7 +84,7 @@ size_t caretOf(const PlacedParagraph& pp, const inl::HitResult& h) {
 /// ブロックの中で点に最も近い段落の位置（選択できる段落が無ければ nullopt）
 std::optional<TextPos> hitInBlock(const ContinuousDocument& doc, size_t bi, Point p) {
     const BlockResult& b = doc.blocks[bi];
-    const Point q{p.x, static_cast<Pt>(p.y - b.top)};
+    const Point q = toLocal(doc, p, b.top);
     // 1) 行送りの箱に入っている段落のうち、横に最も近いもの
     std::optional<TextPos> best;
     double bestDist = std::numeric_limits<double>::max();
@@ -104,6 +117,14 @@ std::optional<TextPos> hitInBlock(const ContinuousDocument& doc, size_t bi, Poin
     if (bestPara == static_cast<size_t>(-1)) return std::nullopt;
     const PlacedParagraph& pp = b.paragraphs[bestPara];
     const Pt eps = 0.01f;
+    if (vertical(doc)) {
+        // 段落より右なら先頭、左なら末尾（縦組み）
+        if (q.x >= bestRect.right()) return TextPos{bi, bestPara, paraStart(pp)};
+        if (q.x < bestRect.x) return TextPos{bi, bestPara, paraEnd(pp)};
+        const Point c{q.x, std::clamp(q.y, bestRect.y + eps, bestRect.bottom() - eps)};
+        if (const auto h = inl::hitTest(pp.frag, pp.writingMode, pp.origin, c)) return TextPos{bi, bestPara, caretOf(pp, *h)};
+        return TextPos{bi, bestPara, q.y < bestRect.y ? paraStart(pp) : paraEnd(pp)};
+    }
     // 段落より上なら先頭、下なら末尾（横組み）
     if (q.y < bestRect.y) return TextPos{bi, bestPara, paraStart(pp)};
     if (q.y >= bestRect.bottom()) return TextPos{bi, bestPara, paraEnd(pp)};
@@ -142,9 +163,10 @@ char16_t foldCase(char16_t c) {
     return c;
 }
 
-/// 段落の中心線の y（局所座標）。行 li
+/// 段落の行 li の中心線の行送り方向の位置（局所座標。縦組みは右端からの距離 = −x）
 double lineY(const PlacedParagraph& pp, size_t li) {
-    return inl::lineOriginOf(pp.frag, pp.writingMode, pp.origin, li).y;
+    const Point o = inl::lineOriginOf(pp.frag, pp.writingMode, pp.origin, li);
+    return isVertical(pp.writingMode) ? -o.x : o.y;
 }
 
 } // namespace
@@ -157,9 +179,11 @@ size_t blockAt(const ContinuousDocument& doc, double y) {
     return static_cast<size_t>(it - doc.blocks.begin()) - 1;
 }
 
+double positionOf(const ContinuousDocument& doc, Point p) { return vertical(doc) ? -p.x : p.y; }
+
 std::optional<TextPos> hitText(const ContinuousDocument& doc, Point p) {
     if (doc.blocks.empty()) return std::nullopt;
-    const size_t bi = blockAt(doc, p.y);
+    const size_t bi = blockAt(doc, positionOf(doc, p));
     if (auto r = hitInBlock(doc, bi, p)) return r;
     // 段落の無いブロック（図・罫）: 後ろのブロックの先頭、無ければ前のブロックの末尾
     for (size_t j = bi + 1; j < doc.blocks.size(); ++j) {
@@ -187,7 +211,7 @@ void selectionRects(const ContinuousDocument& doc, TextPos a, TextPos b, double 
         size_t s = 0, e = 0;
         if (!rangeIn(a, b, bi, i, pp, s, e) || s >= e) return;
         for (const Rect& r : inl::rectsFor(pp.frag, pp.writingMode, pp.origin, s, e))
-            out.push_back(offsetRect(r, doc.blocks[bi].top));
+            out.push_back(toDocument(doc, r, doc.blocks[bi].top));
     });
 }
 
@@ -250,7 +274,7 @@ std::vector<LinkHit> linksIn(const ContinuousDocument& doc, size_t bi) {
             LinkHit h;
             h.href = l.href;
             for (const Rect& r : inl::rectsFor(pp.frag, pp.writingMode, pp.origin, s, e))
-                h.rects.push_back(offsetRect(r, b.top));
+                h.rects.push_back(toDocument(doc, r, b.top));
             if (!h.rects.empty()) out.push_back(std::move(h));
         }
     }
@@ -259,7 +283,7 @@ std::vector<LinkHit> linksIn(const ContinuousDocument& doc, size_t bi) {
 
 std::optional<LinkHit> linkAt(const ContinuousDocument& doc, Point p) {
     if (doc.blocks.empty()) return std::nullopt;
-    const size_t bi = blockAt(doc, p.y);
+    const size_t bi = blockAt(doc, positionOf(doc, p));
     for (LinkHit& h : linksIn(doc, bi)) {
         for (const Rect& r : h.rects)
             if (p.x >= r.x && p.x < r.right() && p.y >= r.y && p.y < r.bottom()) return std::move(h);
