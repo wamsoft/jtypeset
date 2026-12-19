@@ -8,16 +8,23 @@ C++17 ライブラリです。Python パッケージ **jtypeset** から使え�
 - ルビ（グループ／モノ／熟語）・縦中横・圏点・割注・字取り
 - 見出しの採番と PDF のしおり、目次、索引、図表番号と相互参照、脚注、箇条書き、コードブロック、表（ページまたぎ・rowspan）、
   画像の回り込み、段組と段抜き、柱・ノンブル
-- LaTeX 数式（同梱の MicroTeX。数式フォントのグリフとして PDF に埋め込む）と、グラフなど外部レンダラの出力（SVG）の差し込み
+- LaTeX 数式（同梱の MicroTeX。数式フォントのグリフとして PDF に埋め込む）、mermaid の図（組み込み。ブラウザは要らない）、
+  グラフなど外部レンダラの出力（SVG）の差し込み
+- 小説・台本のテキスト（.txt）の記法: ルビ・傍点・青空文庫の注記を読み、文字コード（UTF-8・UTF-16・Shift_JIS）を判定する（C++）
 - 文字の装飾（下線・打消し線・影・二重縁取り・グラデーション）、欧文のハイフネーション、双方向テキスト（アラビア文字・ヘブライ文字）
 - フォントはファイルから直接読み、PDF にはサブセットで埋め込む（埋め込み許可 fsType を確認）。カラー絵文字（COLR / ビットマップ）も PDF / SVG / PNG で同じ色に
 - ゲーム向けのタグ記法（`<b>` `<ruby>` `<color>` `<outline>` `<link>` …）と、リンク・ヒットテスト・キャレット・段階表示のための取り出し口
+- ビューワー向けの連続モード（ページに分けずに組む。縦書きは右から左へ並べる）と、見える所だけ描く・点 → 文字・選択・検索
 
 想定している用途は台本・小説・技術文書・レポート、それにゲームのテキスト表示などのツール作りです。詳しい説明は
-**[ドキュメントサイト](https://wamsoft.github.io/jtypeset/)** にあります（Markdown → PDF の手引き、C++ / Python のリファレンス）。
+**[ドキュメントサイト](https://wamsoft.github.io/jtypeset/)** にあります（Markdown → PDF の手引き、テキストの記法、
+C++ / Python のガイドとリファレンス）。
 
-このライブラリで作ったアプリに、縦書き・見開き表示もできる Markdown ビューワー **[mdyomu](https://github.com/wamsoft/mdyomu)**
-（Windows / macOS / Linux）があります。連続モードと `view` の使い方の実例にもなっています。
+このライブラリで作ったアプリ（Windows / macOS / Linux）:
+
+- **[mdyomu](https://github.com/wamsoft/mdyomu)** — Markdown とテキストを日本語の組版で読むビューワー。縦書き・段組・見開き・PDF の書き出し。
+  連続モードと `view` の使い方の実例にもなっています
+- **[kakupad](https://github.com/wamsoft/kakupad)** — コード・文章・Markdown を書くテキストエディタ。縦書き・横書きのプレビューと PDF の書き出し
 
 ## Python 版（jtypeset）の入手と使い方
 
@@ -99,11 +106,14 @@ make test                                       # ctest（doctest）
 ./build/x64-windows/Release/sample_report.exe   # サンプルはリポジトリルートで実行（./data/ を読む）
 ```
 
+- コマンドラインの `md2pdf`（Markdown / テキスト → PDF。C++ 版の変換器 `typeset_md`）は既定でビルドされます（`TYPESET_BUILD_TOOLS`。md4c を vcpkg から）。
+  `.txt` はテキストの記法で読み、既定は縦組みです
 - Python バインディングも一緒にビルド: `make prebuild CMAKEOPT=-DTYPESET_BUILD_PYTHON=ON`（`pip install pybind11` が必要）。
   ビルドツリーの `build/<preset>/python/Release` を `PYTHONPATH` に足すと `import jtypeset` できます
 - wheel: `pip wheel . -w dist --no-deps`（scikit-build-core。`VCPKG_ROOT` があれば toolchain は自動で補います）
-- MicroTeX（LaTeX 数式）は既定でビルドされ Python 拡張にも入る（`-DTYPESET_HANDLER_MICROTEX=OFF` で外せる）
+- MicroTeX（LaTeX 数式）と mermaid のハンドラは既定でビルドされ Python 拡張にも入ります（`-DTYPESET_HANDLER_MICROTEX=OFF` / `-DTYPESET_HANDLER_MERMAID=OFF` で外せる）
 - リファレンス: `make docs`（Doxygen）、`make pydocs`（型スタブ＋ pdoc）、`make site`（MkDocs でドキュメントサイトを `build/site` に）
+- Linux の GCC で通るかは `scripts/gcc_syntax_check.sh`（WSL などで）で確かめられます
 
 サンプル（`make samples` でまとめて実行）: `sample_dl`（表示リスト直書き）、`sample_inline`（縦横同一文）、
 `sample_script`（台本）、`sample_novel`（小説 2 段）、`sample_tech`（技術文書）、
@@ -122,6 +132,7 @@ Flow（段落・見出し・表・画像・目次・索引…）
   → backend : ラスタ（PNG）/ PDF（Identity-H、サブセット、Flate、しおり）/ SVG（defs + use）
   obj       : 外部オブジェクト（数式・グラフ）の差し込み口。関数／外部コマンド、SVG 読み込み
   view      : 連続モード（ページに分けない）の文書を場所で引く・見える所だけ描く・点 → 文字・選択・検索（ビューワー用）
+  tools/md  : Markdown（md4c）とテキストの記法 → Flow（C++）。Python 版は jtypeset.md（markdown-it-py）
 ```
 
 - **1 つのエンジンで縦横**: 行内を論理座標（送り方向と、行の中心線からのずれ）で組み、最後に 1 箇所で物理座標に写す。
@@ -144,5 +155,5 @@ Flow（段落・見出し・表・画像・目次・索引…）
 ## ライセンス
 
 MIT License（`LICENSE`）。依存: FreeType（FTL）、HarfBuzz（MIT）、SheenBidi（Apache-2.0、glyphware 経由）、
-libunibreak（zlib）、zlib、stb（MIT / PD）、doctest（MIT、テストのみ）。Python の任意依存: markdown-it-py（MIT）、
+libunibreak（zlib）、zlib、stb（MIT / PD）、doctest（MIT、テストのみ）、md4c（MIT、tools）、Lexilla（Scintilla ライセンス、コードの色付け、tools）、tinyxml2（zlib、MicroTeX）。Python の任意依存: markdown-it-py（MIT）、
 mdit-py-plugins（MIT）、PyYAML（MIT）、Pygments（BSD）。MicroTeX ハンドラは MIT（付属フォントは OFL / Knuth ライセンス）。
