@@ -47,7 +47,7 @@ C++ は `typeset/inl/tag_parser.hpp` の `inl::parseTaggedText()` です。
 | タグ | 属性 | 意味 |
 |---|---|---|
 | `<ruby>` | `text` `mode=group\|mono\|jukugo` `scale` `offset` | ルビ |
-| `<emphasis>` `<dot>` | `mark=sesame\|opensesame\|dot\|circle\|opencircle` `opposite` `scale` `offset` | 圏点 |
+| `<emphasis>` `<dot>` | `mark=sesame\|opensesame\|dot\|circle\|opencircle\|triangle\|opentriangle\|doublecircle\|bullseye\|cross` `opposite` `scale` `offset` | 圏点 |
 | `<tcy>` | | 縦中横 |
 | `<warichu>` | `text` `scale` | 割注 |
 | `<jidori>` | `em` | 字取り |

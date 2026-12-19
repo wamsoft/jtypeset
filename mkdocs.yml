@@ -34,6 +34,7 @@ validation:
 nav:
   - はじめに: index.md
   - Markdown → PDF の手引き: markdown.md
+  - テキストの記法（ルビ・傍点・青空文庫）: text-notation.md
   - サンプル（Markdown と PDF）: samples.md
   - タグ記法（ゲーム向け）: tags.md
   - Python ガイド: python_guide.md

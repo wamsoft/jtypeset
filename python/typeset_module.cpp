@@ -441,7 +441,12 @@ Markdown → PDF は jtypeset.md（jtypeset-md コマンド）。)doc";
         .value("OPEN_SESAME", inl::EmphasisMark::OpenSesame)
         .value("DOT", inl::EmphasisMark::Dot)
         .value("FILLED_CIRCLE", inl::EmphasisMark::FilledCircle)
-        .value("OPEN_CIRCLE", inl::EmphasisMark::OpenCircle);
+        .value("OPEN_CIRCLE", inl::EmphasisMark::OpenCircle)
+        .value("FILLED_TRIANGLE", inl::EmphasisMark::FilledTriangle)
+        .value("OPEN_TRIANGLE", inl::EmphasisMark::OpenTriangle)
+        .value("DOUBLE_CIRCLE", inl::EmphasisMark::DoubleCircle)
+        .value("BULLSEYE", inl::EmphasisMark::Bullseye)
+        .value("CROSS", inl::EmphasisMark::Cross);
     py::class_<inl::Annotation>(m, "Annotation", "行内注記。ruby / tate_chu_yoko / emphasis / warichu / jidori の静的メソッドで作り、範囲は段落テキストの UTF-16 位置")
         .def_readwrite("start", &inl::Annotation::start)
         .def_readwrite("end", &inl::Annotation::end)
@@ -540,6 +545,7 @@ Markdown → PDF は jtypeset.md（jtypeset-md コマンド）。)doc";
         .def_readwrite("break_after", &block::BlockStyle::breakAfter)
         .def_readwrite("span_columns", &block::BlockStyle::spanColumns)
         .def_readwrite("start_indent", &block::BlockStyle::startIndent)
+        .def_readwrite("end_indent", &block::BlockStyle::endIndent)
         .def_readwrite("start_bars", &block::BlockStyle::startBars)   // リストはコピーで返る。作ってから代入する
         .def_readwrite("label", &block::BlockStyle::label)
         .def_readwrite("background", &block::BlockStyle::background)

@@ -44,6 +44,11 @@ enum class EmphasisMark : uint8_t {
     Dot,            ///< 中点 U+30FB
     FilledCircle,   ///< ● U+25CF
     OpenCircle,     ///< ○ U+25CB
+    FilledTriangle, ///< ▲ U+25B2（青空文庫の黒三角傍点）
+    OpenTriangle,   ///< △ U+25B3（白三角傍点）
+    DoubleCircle,   ///< ◎ U+25CE（二重丸傍点）
+    Bullseye,       ///< ◉ U+25C9（蛇の目傍点）
+    Cross,          ///< × U+00D7（ばつ傍点）
 };
 
 char32_t emphasisMarkCodePoint(EmphasisMark mark);

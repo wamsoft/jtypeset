@@ -938,3 +938,93 @@ TEST_CASE("md: reachesNetwork") {
     CHECK_FALSE(reachesNetwork("no/such/file.md"));
     CHECK_FALSE(reachesNetwork(""));
 }
+
+TEST_CASE("md: テキスト（format: text / plain）") {
+    if (!haveFonts()) return;
+    // 青空文庫の形の Shift_JIS のファイル: 先頭の題名・著者名と記号の説明は本文に出さない
+    const std::string utf8 =
+        "題名\r\n著者\r\n\r\n-------------------------------------------------------\r\n"
+        "【テキスト中に現れる記号について】\r\n\r\n《》：ルビ\r\n"
+        "-------------------------------------------------------\r\n\r\n"
+        "第一章［＃「第一章」は大見出し］\r\n"   // 9: 見出し
+        "\r\n"                                     // 10: 空行
+        "　｜吾輩《わがはい》は猫である。{name} は置き換えない\r\n"   // 11
+        "［＃改ページ］\r\n"                        // 12: 注記だけの行
+        "［＃地から２字上げ］署名\r\n";             // 13
+    Value ov = Value::makeMap();
+    ov.set("format", Value::makeString("text"));
+    ov.set("writing", Value::makeString("vertical"));
+    Converter conv({}, ".", ov);
+    conv.convert(text::encodeText(utf8, text::TextEncoding::ShiftJis));
+    REQUIRE(conv.sourceEncoding().has_value());
+    CHECK(*conv.sourceEncoding() == text::TextEncoding::ShiftJis);
+    CHECK(conv.options().title == "題名");
+    CHECK(conv.options().author == "著者");
+
+    const auto heads = blocksOf<block::HeadingBlock>(conv.flow());
+    REQUIRE(heads.size() == 1);
+    CHECK(text8(heads[0]->para) == "第一章");
+    CHECK(heads[0]->level == 1);
+    const auto spacers = blocksOf<block::SpacerBlock>(conv.flow());
+    CHECK(spacers.size() == 1);
+    const auto paras = blocksOf<block::ParagraphBlock>(conv.flow());
+    // 題（題名・著者）の 2 段落＋本文 2 段落
+    REQUIRE(paras.size() == 4);
+    const block::ParagraphBlock& body = *paras[2];
+    CHECK(text8(body.para) == "　吾輩は猫である。{name} は置き換えない");
+    CHECK(body.para.annotations.size() >= 1);
+    const block::ParagraphBlock& sign = *paras[3];
+    CHECK(sign.block.breakBefore == block::BreakKind::Page);
+    CHECK(sign.para.style.align == Align::End);
+    CHECK(sign.block.endIndent == doctest::Approx(2 * conv.options().size));
+
+    // 行範囲: ブロックごとに元の行
+    REQUIRE(conv.sourceRanges().size() == conv.flow().blocks.size());
+    const auto& src = conv.sourceRanges();
+    CHECK(src[src.size() - 1].begin == 13);
+    CHECK(src[src.size() - 2].begin == 11);
+
+    const std::vector<page::Page> pages = conv.layout();
+    CHECK(pages.size() == 2);
+    for (const auto& w : conv.warnings()) CHECK_MESSAGE(w.find("name") == std::string::npos, w);
+
+    // plain: 記法を読まない
+    Value pov = Value::makeMap();
+    pov.set("format", Value::makeString("plain"));
+    Converter plain({}, ".", pov);
+    plain.convert("｜吾輩《わがはい》\n\n［＃改ページ］\n");
+    const auto pp = blocksOf<block::ParagraphBlock>(plain.flow());
+    REQUIRE(pp.size() == 2);
+    CHECK(text8(pp[0]->para) == "｜吾輩《わがはい》");
+    CHECK(pp[0]->para.annotations.empty());
+    CHECK(*plain.sourceEncoding() == text::TextEncoding::Utf8);
+    plain.convert("一\r二\r\n三\n");   // 改行は CR・CR LF・LF のどれでも
+    CHECK(blocksOf<block::ParagraphBlock>(plain.flow()).size() == 3);
+
+    // 文書全体の言語
+    Converter lang({}, ".", ov);
+    lang.convert("\n［＃言語 en］\nHello\n");
+    CHECK(lang.options().lang == "en");
+    CHECK(blocksOf<block::ParagraphBlock>(lang.flow()).size() == 1);
+}
+
+TEST_CASE("md: ルビ・傍点の記法はテキストの記法と同じ規則") {
+    if (!haveFonts()) return;
+    Converter conv;
+    conv.convert("｜《ではない》と《《傍点》》と漢字《かんじ》と｜ひら《ルビ》と{親|おや}\n\n"
+                 "一二三四五六七八九十一二三四五六七八九十一二《ながい》\n");
+    const auto paras = blocksOf<block::ParagraphBlock>(conv.flow());
+    REQUIRE(paras.size() == 2);
+    CHECK(text8(paras[0]->para) == "《ではない》と傍点と漢字とひらと親");
+    int ruby = 0, emph = 0;
+    for (const auto& a : paras[0]->para.annotations) {
+        if (a.type == inl::AnnotationType::Ruby) ++ruby;
+        if (a.type == inl::AnnotationType::Emphasis) ++emph;
+    }
+    CHECK(ruby == 3);
+    CHECK(emph == 1);
+    // 22 字の漢字の続き: ルビは末尾の 20 字に付く
+    REQUIRE(paras[1]->para.annotations.size() == 1);
+    CHECK(paras[1]->para.annotations[0].start == 2);
+    CHECK(paras[1]->para.annotations[0].end == 22);
+}
