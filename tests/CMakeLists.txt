@@ -15,6 +15,7 @@ add_executable(typeset_tests
     test_view.cpp
     test_document_text.cpp
     test_reflow.cpp
+    test_vertical_continuous.cpp
 )
 target_link_libraries(typeset_tests PRIVATE typeset doctest::doctest)
 target_include_directories(typeset_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)

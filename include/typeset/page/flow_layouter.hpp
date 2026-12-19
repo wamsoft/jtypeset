@@ -89,8 +89,11 @@ struct Anchor {
 };
 
 /**
- * 連続モードで組んだブロック 1 つ。dl と paragraphs はブロックの局所座標（行送り方向の始端が 0。横組みなら
- * y = 0 がブロックの上端で、x はページ座標のまま＝左の余白を含む）。dl.page = {文書の幅, height}
+ * 連続モードで組んだブロック 1 つ。dl と paragraphs はブロックの局所座標（行送り方向の始端が 0）。
+ *  - 横組み: y = 0 がブロックの上端で y ∈ [0, height]。x はページ座標のまま（左の余白を含む）。dl.page = {文書の幅, height}
+ *  - 縦組み（右から左）: x = 0 がブロックの右端で x ∈ [−height, 0]。y はページ座標のまま（上の余白を含む）。
+ *    dl.page = {height, 文書の高さ}
+ * 文書座標へは、横組みは y に top を足し、縦組みは x から top を引く（文書座標の x は右端が 0 で、左へ負に伸びる）
  */
 struct BlockResult {
     enum class Kind : uint8_t {
@@ -99,7 +102,7 @@ struct BlockResult {
     };
     Kind kind = Kind::Block;
     size_t blockIndex = 0;
-    double top = 0.0;           ///< 文書座標での始端（行送り方向。spaceBefore の始まり）
+    double top = 0.0;           ///< 文書での行送り方向の始端からの位置（spaceBefore の始まり。縦組みは右端からの距離）
     Pt height = 0.0f;           ///< spaceBefore / spaceAfter を含めた占有量
     dl::DisplayList dl;
     std::vector<PlacedParagraph> paragraphs;
@@ -117,8 +120,9 @@ struct ContinuousHeading {
 
 /// 連続モードの結果。ブロックは top の昇順に並び、隙間なく続く（次の top = top + height）
 struct ContinuousDocument {
-    Size pageSize;              ///< {文書の幅, 文書の高さ（float に丸めたもの）}
-    double height = 0.0;        ///< 文書の高さ（上下の余白を含む）
+    /// 横組みは {文書の幅, 文書の高さ（float に丸めたもの）}、縦組みは {文書の幅（行送り方向の長さ）, 文書の高さ}
+    Size pageSize;
+    double height = 0.0;        ///< 行送り方向の文書の長さ（始端と終端の余白を含む。縦組みなら横幅）
     WritingMode writingMode = WritingMode::HorizontalTb;
     std::vector<BlockResult> blocks;
     /// 文書の全部の見出し（範囲だけ組んだときも全部。組む前の採番の走査で決める）
@@ -144,7 +148,8 @@ public:
      *  - 改ページ・改段は ContinuousOptions::breakSpace のアキ。段数の変更（SectionBlock）・柱・ノンブルは無視
      *  - 目次はページ番号を書かない。`{page:}` は空。索引（IndexBlock）は置かない
      *  - 脚注は ContinuousOptions::notes の置き方（番号は文書を通した連番）
-     *  - 縦組みは未対応（横組みで組む）
+     *  - 縦組みは右から左（VerticalRl）で組む。ブロックは右から左へ並び、行の長さは master の高さから上下の余白を
+     *    引いたもの。VerticalLr は横組みで組む
      */
     ContinuousDocument layoutContinuous(const block::Flow& flow, const PageMaster& master,
                                         const FlowLayoutOptions& opts = {},

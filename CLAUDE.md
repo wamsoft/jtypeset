@@ -53,6 +53,7 @@ page/      PageMaster/Region  判型・余白・段。Region は排除領域（�
                               脚注は段落を組む前に番号を振り、断片に載る注の高さを Region::reserved に確保して finishPage で描く。
                               描いた段落は Page::paragraphs に記録する（emit() 経由。巻き戻しは truncateItems / insertItem）。
                               layoutContinuous はページに分けずブロックごとの局所座標の dl を返す（ビューワー用。1 パス）。
+                              縦組み（VerticalRl）はブロックが右から左へ並び、局所座標 x ∈ [−height, 0]、文書座標の x は右端 0 で左へ負
                               ブロックごとの再開点（BlockResult::resume。採番の状態）から範囲だけ組み直せる（ContinuousOptions::firstBlock）
 dl/        DisplayList        GlyphRun / Path / Rect / Image / Group。レイアウトと backend の分割線
            glyph_transform    グリフ固有の変形（回転・平体長体・斜体）。3 backend で共有
@@ -64,7 +65,7 @@ view/      document_text      連続モードの文書の中のテキスト: 点
                               リンクの当たり（ParagraphFragment::links ← InlineRun::link）、文書内リンクの行き先（BlockResult::anchors）、
                               検索、組み直しの前後で同じ行を見せる位置の控え（ScrollAnchor）
            document_view      連続モードの文書を場所で引く索引（ブロックの二分探索＋ブロック内の帯）と、デバイス行の範囲を描く
-                              renderRows（ビューワーのタイル用。窓の仕組みには依存しない）。ブロックは自分の上端を 0 行目とする
+                              renderRows / 縦組みは renderColumns（ビューワーのタイル用。窓の仕組みには依存しない）。ブロックは自分の上端を 0 行目とする
                               座標で描き、RasterRenderer::render の deviceTop で描く行を動かすので、タイルの分け方で結果が変わらない
 image/     stb_image 読み込み、PNG エンコード、base64
 obj/       ObjectRegistry     外部オブジェクト（数式・グラフ）の差し込み口。関数ハンドラ／外部コマンド（JSON → SVG）を登録し、

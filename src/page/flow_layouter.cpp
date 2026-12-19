@@ -2506,11 +2506,18 @@ ContinuousDocument Flower::runContinuous(const ContinuousOptions& copts) {
     doc.writingMode = wm();
     newPage();
     const Rect body = master().bodyRect(page().number);
-    // 段は y = 0 から始まる無限に長いものにし、ブロックを置くたびに used を 0 に戻す（ブロックの局所座標で組む）
+    // 段は行送り方向に無限に長いものにし、ブロックを置くたびに used を 0 に戻す（ブロックの局所座標で組む）。
+    // 横組みは y = 0 から下へ、縦組み（右から左）は x = 0 から左へ（ブロックの局所座標は x ∈ [−height, 0]）
+    const bool vertical = isVertical(wm());
     Region& r0 = regions_[0];
-    r0.area.y = 0.0f;
-    r0.area.h = kContinuousExtent;
-    double pos = body.y;   // 上の余白
+    if (vertical) {
+        r0.area.x = -kContinuousExtent;
+        r0.area.w = kContinuousExtent;   // right() = 0
+    } else {
+        r0.area.y = 0.0f;
+        r0.area.h = kContinuousExtent;
+    }
+    double pos = vertical ? master().size.w - body.right() : body.y;   // 行送り方向の始端の余白（縦組みは右）
 
     // 範囲だけ組む: 前の結果の再開点から
     const size_t endBlock = std::min(copts.endBlock, flow_.blocks.size());
@@ -2544,7 +2551,7 @@ ContinuousDocument Flower::runContinuous(const ContinuousOptions& copts) {
         br.top = pos;
         br.height = std::max(0.0f, reg.used);
         br.dl = std::move(page().dl);
-        br.dl.page = Size{master().size.w, br.height};
+        br.dl.page = vertical ? Size{br.height, master().size.h} : Size{master().size.w, br.height};
         br.paragraphs = std::move(page().paragraphs);
         br.anchors = std::move(contAnchors_);
         br.resume = std::move(resume);
@@ -2553,11 +2560,16 @@ ContinuousDocument Flower::runContinuous(const ContinuousOptions& copts) {
         page().dl.page = master().size;
         page().paragraphs.clear();
         pos += br.height;
-        // 回り込みの排除領域は次のブロックの座標へずらす（図の下端を越えたら消す）
+        // 回り込みの排除領域は次のブロックの座標へずらす（図の終端を越えたら消す）
         std::vector<Rect> ex;
         for (Rect e : reg.exclusions) {
-            e.y -= br.height;
-            if (e.bottom() > 0.0f) ex.push_back(e);
+            if (vertical) {
+                e.x += br.height;
+                if (e.x < 0.0f) ex.push_back(e);
+            } else {
+                e.y -= br.height;
+                if (e.bottom() > 0.0f) ex.push_back(e);
+            }
         }
         reg.exclusions = std::move(ex);
         reg.used = 0.0f;
@@ -2595,8 +2607,9 @@ ContinuousDocument Flower::runContinuous(const ContinuousOptions& copts) {
         placeNotesBlock();
         cut(BlockResult::Kind::Notes, flow_.blocks.size(), nullptr);
     }
-    doc.height = pos + (partial ? 0.0 : master().margin.bottom);
-    doc.pageSize = Size{master().size.w, static_cast<Pt>(doc.height)};
+    doc.height = pos + (partial ? 0.0 : vertical ? body.x : master().margin.bottom);
+    doc.pageSize = vertical ? Size{static_cast<Pt>(doc.height), master().size.h}
+                            : Size{master().size.w, static_cast<Pt>(doc.height)};
     cont_ = nullptr;
     return doc;
 }
@@ -2694,7 +2707,8 @@ ContinuousDocument FlowLayouter::layoutContinuous(const block::Flow& flow, const
                                                   const FlowLayoutOptions& opts, const ContinuousOptions& copts) {
     PageSequence seq;
     seq.master = master;
-    seq.master.writingMode = WritingMode::HorizontalTb;   // 縦組みは未対応
+    // 縦組みは右から左（VerticalRl）だけ。VerticalLr は横組みで組む
+    if (seq.master.writingMode != WritingMode::VerticalRl) seq.master.writingMode = WritingMode::HorizontalTb;
     seq.master.columns = 1;
     seq.master.columnGap = 0.0f;
     seq.master.header.reset();

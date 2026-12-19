@@ -111,7 +111,7 @@ Rect conservativeBounds(const Item& item, const Matrix& ctm) {
     return acc.rect();
 }
 
-BandIndex::BandIndex(const DisplayList& list, Pt band) : band_(std::max(1.0f, band)) {
+BandIndex::BandIndex(const DisplayList& list, Pt band, bool alongX) : band_(std::max(1.0f, band)), alongX_(alongX) {
     bounds_.reserve(list.items.size());
     Acc all;
     for (const Item& item : list.items) {
@@ -120,27 +120,32 @@ BandIndex::BandIndex(const DisplayList& list, Pt band) : band_(std::max(1.0f, ba
     }
     ink_ = all.rect();
     if (!all.any()) return;
-    top_ = std::floor(ink_.y / band_) * band_;
-    const size_t n = static_cast<size_t>(std::floor((ink_.bottom() - top_) / band_)) + 1;
+    // 帯を切る軸の範囲 [lo, hi)
+    const auto lo = [this](const Rect& r) { return alongX_ ? r.x : r.y; };
+    const auto hi = [this](const Rect& r) { return alongX_ ? r.right() : r.bottom(); };
+    top_ = std::floor(lo(ink_) / band_) * band_;
+    const size_t n = static_cast<size_t>(std::floor((hi(ink_) - top_) / band_)) + 1;
     bands_.resize(n);
     for (size_t i = 0; i < bounds_.size(); ++i) {
         const Rect& r = bounds_[i];
         if (r.w <= 0.0f && r.h <= 0.0f) continue;
-        const size_t b0 = static_cast<size_t>(std::max(0.0f, std::floor((r.y - top_) / band_)));
-        const size_t b1 = std::min(n - 1, static_cast<size_t>(std::max(0.0f, std::floor((r.bottom() - top_) / band_))));
+        const size_t b0 = static_cast<size_t>(std::max(0.0f, std::floor((lo(r) - top_) / band_)));
+        const size_t b1 = std::min(n - 1, static_cast<size_t>(std::max(0.0f, std::floor((hi(r) - top_) / band_))));
         for (size_t b = b0; b <= b1; ++b) bands_[b].push_back(static_cast<uint32_t>(i));
     }
 }
 
 void BandIndex::query(Pt y0, Pt y1, std::vector<uint32_t>& out) const {
     out.clear();
-    if (bands_.empty() || y1 < ink_.y || y0 > ink_.bottom()) return;
+    const auto lo = [this](const Rect& r) { return alongX_ ? r.x : r.y; };
+    const auto hi = [this](const Rect& r) { return alongX_ ? r.right() : r.bottom(); };
+    if (bands_.empty() || y1 < lo(ink_) || y0 > hi(ink_)) return;
     const long b0 = std::max(0L, static_cast<long>(std::floor((y0 - top_) / band_)));
     const long b1 = std::min(static_cast<long>(bands_.size()) - 1, static_cast<long>(std::floor((y1 - top_) / band_)));
     for (long b = b0; b <= b1; ++b) {
         for (uint32_t i : bands_[static_cast<size_t>(b)]) {
             const Rect& r = bounds_[i];
-            if (r.bottom() < y0 || r.y >= y1) continue;
+            if (hi(r) < y0 || lo(r) >= y1) continue;
             out.push_back(i);
         }
     }

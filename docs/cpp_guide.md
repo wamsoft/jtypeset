@@ -57,7 +57,7 @@ pdf.save("out.pdf");
 | `typeset::page` | `PageMaster` `PageSequence` `Margins` `RunningText` `Region`、`FlowLayouter` `FlowLayoutOptions`、`Page` `PlacedParagraph` | 判型・段・柱・ノンブル。Flow をページ列へ流し込み、採番・相互参照・目次・索引・脚注を多パスで解く。描いた段落は `Page::paragraphs` に残る（あとで文字を引くため） |
 | `typeset::page`（連続モード） | `FlowLayouter::layoutContinuous()`、`ContinuousDocument` `BlockResult` `ContinuousOptions` `ContinuousHeading` `Anchor` | ページに分けず 1 本に組み、ブロックごとの表示リストで返す（ビューワー用）。範囲だけの組み直し |
 | `typeset::dl` | `DisplayList`、`GlyphRun` `PathItem` `RectItem` `ImageItem` `Group` `Bookmark`、`glyphMatrix()`、`conservativeBounds()` `BandIndex` | レイアウトと backend の分割線。グリフ変形は 1 箇所。要素の外接矩形と縦の帯の索引（間引き描画） |
-| `typeset::view` | `DocumentIndex` `renderRows()`、`hitText()` `selectionRects()` `selectedText()` `linkAt()` `anchorPosition()` `findText()` `ScrollAnchor` | 連続モードの文書を場所で引いて見える行だけ描く。点 → 文字・選択・コピー・リンク・検索・組み直しの前後の位置の控え |
+| `typeset::view` | `DocumentIndex` `renderRows()` `renderColumns()`、`hitText()` `selectionRects()` `selectedText()` `linkAt()` `anchorPosition()` `findText()` `ScrollAnchor` | 連続モードの文書を場所で引いて見える行だけ描く。点 → 文字・選択・コピー・リンク・検索・組み直しの前後の位置の控え |
 | `typeset::backend` | `RasterRenderer` `PdfWriter` `SvgWriter` | 表示リストの描画。PDF は Identity-H・サブセット・Flate・しおり・fsType 判定。ラスタは `RasterOptions::antialias = false` でカバレッジを 2 値化できる（小サイズのゲーム用途。C++ のみ） |
 | `typeset::image` | `Image`、`loadFile()` `encodePng()` | 画像の読み込み（stb_image）と PNG 出力 |
 | `typeset::obj` | `ObjectRegistry` `ObjectRequest` `ObjectResult`、`importSvg()` | 外部オブジェクト（数式・グラフ）の差し込み口。関数／外部コマンドのハンドラ、SVG サブセット読み込み |
@@ -211,6 +211,21 @@ auto hits = view::findText(doc, u"組版");
 
 `renderRows` はブロックを自分の上端を 0 行目とする座標で描き、`RasterRenderer::render` の `deviceTop` で描く行を動かす。
 同じ倍率なら、行をどう分けて描いても（タイルの切り方によらず）結果のピクセルは同じになる。
+
+判型の書字方向が縦組み（右から左、`WritingMode::VerticalRl`）なら、連続モードも縦組みで組み、ブロックは右から左へ並ぶ
+（行の長さは判型の高さから上下の余白を引いたもの。`VerticalLr` は横組みで組む）。文書座標の x は右端が 0 で左へ負になり、
+`BlockResult::top` と `ContinuousDocument::height` は右端からの距離と横幅を表す。描くのは列の範囲を描く `renderColumns`。
+`hitText` などの「位置」（`blockAt`・`selectionRects` の範囲・`anchorPosition`・`ScrollAnchor`）も右端からの距離で、
+点からは `view::positionOf(doc, p)`（横組みは y、縦組みは −x）で求める。
+
+```cpp
+master.writingMode = WritingMode::VerticalRl;
+master.size = {0.0f, 500.0f};                                    // 高さと上下・左右の余白を使う
+page::ContinuousDocument doc = layouter.layoutContinuous(flow, master);
+view::DocumentIndex index(doc);
+// 画面の右端に文書の右端を合わせ、左へ scrollPx 送った所を描く（devLeft は負）
+view::renderColumns(renderer, index, scale, 0.0f, -scrollPx - width, tile.data(), width, height, width);
+```
 
 これらを使ったビューワーの実例が [mdyomu](https://github.com/wamsoft/mdyomu) にある（SDL3。タイル描画・幅に合わせた組み直し・選択・検索・リンク・目次）。
 
