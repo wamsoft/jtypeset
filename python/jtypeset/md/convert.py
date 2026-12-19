@@ -156,10 +156,15 @@ def utf16len(s: str) -> int:
 
 LABEL_RE = re.compile(r"\s*\{#([A-Za-z0-9_:\-.]+)\}\s*$")
 # ルビ: ｜漢字《かんじ》 / |漢字《かんじ》 / 漢字《かんじ》（直前の漢字連続） / {漢字|かんじ}
+# ルビ・傍点の記法。｜《 のエスケープ・《《傍点》》・｜親文字《ルビ》・漢字《ルビ》はテキストの記法（C++ の notation、
+# docs/text-notation.md）と同じ規則（親文字 20 字・ルビ 50 字・傍点 100 字まで）。C++ 版 md_convert.cpp の rubyAt と揃える
+_RUBY_KANJI = "\u4E00-\u9FFF\u3400-\u4DBF\uF900-\uFAFF\U00020000-\U0003FFFF々〆〇ヶ仝〻"
 RUBY_RE = re.compile(
-    r"[｜|]([^《》｜|]+?)《([^》]+)》"
-    r"|([\u4E00-\u9FFF\u3400-\u4DBF々〆ヶ〇]+)《([^》]+)》"
-    r"|\{(?!index:|ref:|page:)([^{}|]+)\|([^{}]+)\}"
+    r"(?P<esc>[｜|]《)"
+    r"|《《(?P<em>[^《]{1,100}?)》》"
+    r"|[｜|](?P<b1>[^《》｜|]{1,20})《(?P<r1>[^《》｜|]{1,50})》"
+    r"|(?P<b2>[" + _RUBY_KANJI + r"]{1,20})《(?P<r2>[^《》｜|]{1,50})》"
+    r"|\{(?!index:|ref:|page:)(?P<b3>[^{}|]+)\|(?P<r3>[^{}]+)\}"
 )
 
 
@@ -1093,15 +1098,22 @@ class Converter:
             for m in RUBY_RE.finditer(text):
                 if m.start() > pos:
                     emit(text[pos:m.start()])
-                base_text = m.group(1) or m.group(3) or m.group(5)
-                ruby = m.group(2) or m.group(4) or m.group(6)
+                pos = m.end()
+                if m.group("esc"):
+                    emit("《")
+                    continue
                 start = state["pos"]
+                if m.group("em"):
+                    emit(m.group("em"))
+                    p.annotate(ts.Annotation.emphasis(start, state["pos"]))
+                    continue
+                base_text = m.group("b1") or m.group("b2") or m.group("b3")
+                ruby = m.group("r1") or m.group("r2") or m.group("r3")
                 emit(base_text)
                 ann = ts.Annotation.ruby(start, state["pos"], ruby)
                 if self.opts.ruby_offset:
                     ann.offset = float(self.opts.ruby_offset)
                 p.annotate(ann)
-                pos = m.end()
             emit(text[pos:])
 
         def emit(text: str) -> None:

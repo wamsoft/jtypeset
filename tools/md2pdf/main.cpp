@@ -5,6 +5,7 @@
  *     md2pdf report.md -o out.pdf --vertical --paper A5 --font fonts/mincho.otf
  *     md2pdf report.md --png 120          # 各ページの PNG も出す
  */
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -24,7 +25,7 @@ using typeset::md::Value;
 namespace {
 
 const char* kUsage =
-    "usage: md2pdf [options] input.md\n"
+    "usage: md2pdf [options] input.md|input.txt\n"
     "\n"
     "Markdown を typeset で組版して PDF にする（先頭に YAML front matter を書ける）\n"
     "\n"
@@ -142,6 +143,16 @@ int run(const std::vector<std::string>& args) {
         if (!ov.has("font_body")) ov.set("font_body", withFallback({"serif", "sans"}));
         if (!ov.has("font_heading")) ov.set("font_heading", withFallback({"sans", "serif"}));
         ov.set("font_mono", withFallback({"sans", "serif"}));
+    }
+
+    // .txt はテキストの記法（docs/text-notation.md）で、既定は縦組み
+    {
+        std::string ext = input.size() >= 4 ? input.substr(input.size() - 4) : std::string();
+        for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (ext == ".txt" && !ov.has("format")) {
+            ov.set("format", Value::makeString("text"));
+            if (!ov.has("writing")) ov.set("writing", Value::makeString("vertical"));
+        }
     }
 
     const typeset::md::ConvertResult res = typeset::md::convertFile(input, output, {}, png, ov);

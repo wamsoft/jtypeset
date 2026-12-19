@@ -146,6 +146,12 @@ void insetRegionStart(Region& r, Pt d) {
     }
 }
 
+/// 段の行末側を d だけ削る（BlockStyle::endIndent）
+void insetRegionEnd(Region& r, Pt d) {
+    if (isVertical(r.writingMode)) r.area.h = std::max(0.0f, r.area.h - d);
+    else r.area.w = std::max(0.0f, r.area.w - d);
+}
+
 /// 表の列の自然幅に足す余裕（pt）。丸めの差で折り返さないように
 constexpr Pt kNaturalSlack = 0.01f;
 
@@ -407,17 +413,19 @@ private:
     // 段・ページを移ったら移った先の段を削り直す。ページを閉じる前（脚注・柱）と、ブロックを置き終えたら元に戻す。
     // 段を作り直した（試行の巻き戻し）後は、削った形と違うので戻さない
     // 行頭側の縦の線（BlockStyle::startBars）も同じ所で扱う: 段を削ったときの行送り方向の位置から、戻すときの位置まで引く
+    Pt endIndent_ = 0.0f;   ///< 行末側の字下げ（BlockStyle::endIndent）
     Pt indent_ = 0.0f;
     const std::vector<block::StartBar>* bars_ = nullptr;
     size_t insetIndex_ = SIZE_MAX;   ///< 削った段（regions_ の添字）。SIZE_MAX なら削っていない
     Rect insetFrom_{}, insetTo_{};   ///< 削る前と後の段の形
     Pt barTop_ = 0.0f;               ///< 縦の線の始まり（削った段の used）
-    bool decorating() const { return indent_ > 0.0f || (bars_ && !bars_->empty()); }
+    bool decorating() const { return indent_ > 0.0f || endIndent_ > 0.0f || (bars_ && !bars_->empty()); }
     void applyIndent() {
         unapplyIndent();
         if (!decorating() || pages_.empty() || regionIndex_ >= regions_.size()) return;
         insetFrom_ = region().area;
         insetRegionStart(region(), indent_);
+        if (endIndent_ > 0.0f) insetRegionEnd(region(), endIndent_);
         insetTo_ = region().area;
         insetIndex_ = regionIndex_;
         barTop_ = region().used;
@@ -433,9 +441,10 @@ private:
         }
         insetIndex_ = SIZE_MAX;
     }
-    void setIndent(Pt d, const std::vector<block::StartBar>* bars) {
+    void setIndent(Pt d, const std::vector<block::StartBar>* bars, Pt end = 0.0f) {
         unapplyIndent();
         indent_ = d;
+        endIndent_ = end;
         bars_ = (bars && !bars->empty()) ? bars : nullptr;
         applyIndent();
     }
@@ -882,11 +891,11 @@ void Flower::placeBlock(const block::Block& blk, const PageStart* resume) {
     }
 
     // 行頭側の字下げ: 置いている間だけ段の行頭側を削る（入れ子で呼ばれたら外側の字下げに戻す）
-    const Pt outerIndent = indent_;
+    const Pt outerIndent = indent_, outerEnd = endIndent_;
     const std::vector<block::StartBar>* outerBars = bars_;
-    setIndent(style->startIndent, &style->startBars);
+    setIndent(style->startIndent, &style->startBars, style->endIndent);
     placeContent(blk, *style, resume);
-    setIndent(outerIndent, outerBars);
+    setIndent(outerIndent, outerBars, outerEnd);
     if (aborted()) return;
 
     if (continuous()) {

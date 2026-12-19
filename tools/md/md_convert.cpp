@@ -18,6 +18,8 @@
 #include "typeset/backend/raster.hpp"
 #include "typeset/image/image.hpp"
 #include "typeset/page/flow_layouter.hpp"
+#include "typeset/notation/notation.hpp"
+#include "typeset/text/encoding.hpp"
 #include "typeset/text/hyphenation.hpp"
 #include "typeset/text/utf.hpp"
 
@@ -164,6 +166,12 @@ std::vector<std::string> Options::update(const Value& map) {
         else if (key == "tab_width") tabWidth = static_cast<int>(v.asNumber(4));
         else if (key == "balance_last_page") balanceLastPage = truthy(v);
         else if (key == "draw_guides") drawGuides = truthy(v);
+        else if (key == "format") str(format);
+        else if (key == "encoding") str(encoding);
+        else if (key == "tcy_digits") tcyDigits = static_cast<int>(v.asNumber(2));
+        else if (key == "latin_language") str(latinLanguage);
+        else if (key == "vertical_quotes") verticalQuotes = truthy(v);
+        else if (key == "upright_capitals") uprightCapitals = static_cast<int>(v.asNumber(0));
         else warn.push_back("unknown option '" + kv.first + "' (ignored)");
     }
     return warn;
@@ -306,28 +314,80 @@ std::string joinPath(const std::string& base, const std::string& p) {
 }
 
 
-// ---- ルビ（Python 版 RUBY_RE と同じ 3 通り。UTF-16 の上で探す）----
+// ---- ルビ（Python 版 RUBY_RE と同じ。UTF-16 の上で探す）----
+// ｜《 のエスケープ・《《傍点》》・｜親文字《ルビ》・漢字《ルビ》の規則はテキストの記法（notation、docs/text-notation.md）と同じ。
+// {親文字|ルビ} は Markdown だけの書き方
 
-bool isRubyKanji(char16_t c) {
-    return (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) || c == u'々' || c == u'〆' ||
-           c == u'ヶ' || c == u'〇';
-}
+constexpr size_t kRubyMaxBase = 20, kRubyMaxText = 50, kMaxEmphasis = 100;
 
 struct RubyMatch {
+    enum Kind { Ruby, Escape, Emphasis } kind = Ruby;
     size_t start = 0, end = 0;      ///< 記法全体
-    std::u16string base, ruby;
+    std::u16string base, ruby;      ///< Escape は base に出す字、Emphasis は base に傍点を付ける字
 };
+
+/// i の UTF-16 位置の字（サロゲートペアは 1 字）と、その長さ
+char32_t charAt(const std::u16string& t, size_t i, size_t& len) {
+    len = 1;
+    const char16_t c = t[i];
+    if (c >= 0xD800 && c <= 0xDBFF && i + 1 < t.size() && t[i + 1] >= 0xDC00 && t[i + 1] <= 0xDFFF) {
+        len = 2;
+        return 0x10000 + ((static_cast<char32_t>(c) - 0xD800) << 10) + (t[i + 1] - 0xDC00);
+    }
+    return c;
+}
+
+/// t[open] の 《 に対する 》（ルビは 1〜50 字で、《 ｜ | を含まない）。無ければ npos
+size_t rubyClose(const std::u16string& t, size_t open) {
+    size_t chars = 0;
+    for (size_t k = open + 1; k < t.size();) {
+        if (t[k] == u'》') return k > open + 1 ? k : std::u16string::npos;
+        if (t[k] == u'《' || t[k] == u'｜' || t[k] == u'|' || ++chars > kRubyMaxText) return std::u16string::npos;
+        size_t len = 1;
+        charAt(t, k, len);
+        k += len;
+    }
+    return std::u16string::npos;
+}
 
 bool rubyAt(const std::u16string& t, size_t i, RubyMatch& m) {
     const size_t n = t.size();
-    // 1) ｜親文字《ルビ》
+    // 0) ｜《 は 《 をそのまま
+    if ((t[i] == u'｜' || t[i] == u'|') && i + 1 < n && t[i + 1] == u'《') {
+        m.kind = RubyMatch::Escape;
+        m.start = i;
+        m.end = i + 2;
+        m.base = u"《";
+        return true;
+    }
+    // 1) 《《傍点》》
+    if (t[i] == u'《' && i + 1 < n && t[i + 1] == u'《') {
+        size_t chars = 0;
+        for (size_t k = i + 2; k + 1 < n && chars <= kMaxEmphasis; ++k, ++chars) {
+            if (t[k] == u'》' && t[k + 1] == u'》') {
+                if (k == i + 2) break;
+                m.kind = RubyMatch::Emphasis;
+                m.start = i;
+                m.end = k + 2;
+                m.base = t.substr(i + 2, k - i - 2);
+                return true;
+            }
+            if (t[k] == u'《') break;
+        }
+    }
+    // 2) ｜親文字《ルビ》（親文字は 1〜20 字）
     if (t[i] == u'｜' || t[i] == u'|') {
-        size_t j = i + 1;
-        while (j < n && t[j] != u'《' && t[j] != u'》' && t[j] != u'｜' && t[j] != u'|') ++j;
-        if (j > i + 1 && j < n && t[j] == u'《') {
-            size_t k = j + 1;
-            while (k < n && t[k] != u'》') ++k;
-            if (k > j + 1 && k < n) {
+        size_t j = i + 1, chars = 0;
+        while (j < n && t[j] != u'《' && t[j] != u'》' && t[j] != u'｜' && t[j] != u'|' && chars <= kRubyMaxBase) {
+            size_t len = 1;
+            charAt(t, j, len);
+            j += len;
+            ++chars;
+        }
+        if (j > i + 1 && chars <= kRubyMaxBase && j < n && t[j] == u'《') {
+            const size_t k = rubyClose(t, j);
+            if (k != std::u16string::npos) {
+                m.kind = RubyMatch::Ruby;
                 m.start = i;
                 m.end = k + 1;
                 m.base = t.substr(i + 1, j - i - 1);
@@ -336,19 +396,28 @@ bool rubyAt(const std::u16string& t, size_t i, RubyMatch& m) {
             }
         }
     }
-    // 2) 漢字《かんじ》（直前の漢字の連続）
-    if (isRubyKanji(t[i])) {
-        size_t j = i;
-        while (j < n && isRubyKanji(t[j])) ++j;
-        if (j < n && t[j] == u'《') {
-            size_t k = j + 1;
-            while (k < n && t[k] != u'》') ++k;
-            if (k > j + 1 && k < n) {
-                m.start = i;
-                m.end = k + 1;
-                m.base = t.substr(i, j - i);
-                m.ruby = t.substr(j + 1, k - j - 1);
-                return true;
+    // 3) 漢字《かんじ》（直前の漢字の続き。20 字を超えれば末尾の 20 字）
+    {
+        size_t len = 1;
+        if (notation::isRubyKanji(charAt(t, i, len))) {
+            std::vector<size_t> starts;
+            size_t j = i;
+            while (j < n) {
+                size_t l2 = 1;
+                if (!notation::isRubyKanji(charAt(t, j, l2))) break;
+                starts.push_back(j);
+                j += l2;
+            }
+            if (j < n && t[j] == u'《' && starts.size() <= kRubyMaxBase) {
+                const size_t k = rubyClose(t, j);
+                if (k != std::u16string::npos) {
+                    m.kind = RubyMatch::Ruby;
+                    m.start = i;
+                    m.end = k + 1;
+                    m.base = t.substr(i, j - i);
+                    m.ruby = t.substr(j + 1, k - j - 1);
+                    return true;
+                }
             }
         }
     }
@@ -483,6 +552,7 @@ struct Converter::Impl {
     /// 読んだ・宣言したフォント（キー → パスと指定）。convert をもう一度呼んだとき、同じものは開き直さない
     std::map<std::string, std::string> fontSpecs;
     bool fontsChanged = false;   ///< 前の convert から差し替えたフォントがある（シェイピングのキャッシュを捨てる）
+    std::optional<text::TextEncoding> sourceEncoding;   ///< format が text / plain のときに読んだ文字コード
 
     TextStyle textStyle(const std::vector<std::string>& family, double size) const {
         TextStyle s;
@@ -803,6 +873,18 @@ struct Converter::Impl {
         footnoteCount = 0;
         footnoteDepth = 0;
         fontsChanged = false;
+        sourceEncoding.reset();
+        {
+            // 入力の種類は overrides（アプリ・コマンドライン）で決める。テキストには front matter が無い
+            Options peek = initialOpts;
+            peek.update(overrides);
+            const std::string fmt = lower(peek.format);
+            if (fmt == "text" || fmt == "plain") {
+                addWarnings(opts.update(overrides));
+                convertText(text, fmt == "text");
+                return;
+            }
+        }
         doc = parseMarkdown(text);
         if (doc.hasFrontMatter) {
             std::vector<std::string> errs;
@@ -826,6 +908,226 @@ struct Converter::Impl {
         sources.clear();
         blocks(doc.root.children);
         fillSourceGaps();
+    }
+
+    // ---- テキスト（format: text / plain。記法は docs/text-notation.md）----
+
+    static std::optional<text::TextEncoding> encodingOption(const std::string& name) {
+        std::string n = lower(name);
+        n.erase(std::remove_if(n.begin(), n.end(), [](char c) { return c == '-' || c == '_' || c == ' '; }), n.end());
+        if (n == "utf8") return text::TextEncoding::Utf8;
+        if (n == "utf8bom") return text::TextEncoding::Utf8Bom;
+        if (n == "utf16le" || n == "utf16") return text::TextEncoding::Utf16LE;
+        if (n == "utf16be") return text::TextEncoding::Utf16BE;
+        if (n == "shiftjis" || n == "sjis" || n == "cp932" || n == "windows31j") return text::TextEncoding::ShiftJis;
+        return std::nullopt;   // auto
+    }
+
+    bool verticalWriting() const {
+        return !opts.writing.empty() && std::tolower(static_cast<unsigned char>(opts.writing[0])) == 'v';
+    }
+
+    /// 青空文庫の .txt の先頭: 題名・著者名の後に「-------」で囲んだ「【テキスト中に現れる記号について】」がある。
+    /// その範囲 [from, to)（題名から説明の閉じの線まで）と題名・著者名を返す。無ければ false
+    static bool aozoraHeader(const std::vector<std::string>& lines, size_t& to, std::string& title, std::string& author) {
+        auto dashed = [](const std::string& l) {
+            size_t n = 0;
+            for (char c : l) {
+                if (c == '-') ++n;
+                else if (c != ' ' && c != '\t') return false;
+            }
+            return n >= 10;
+        };
+        const size_t limit = std::min<size_t>(lines.size(), 40);
+        size_t open = SIZE_MAX;
+        for (size_t i = 0; i < limit; ++i)
+            if (dashed(lines[i])) { open = i; break; }
+        if (open == SIZE_MAX || open + 1 >= lines.size()) return false;
+        bool notes = false;
+        size_t close = SIZE_MAX;
+        for (size_t i = open + 1; i < lines.size() && i < open + 200; ++i) {
+            if (lines[i].find("【テキスト中に現れる記号について】") != std::string::npos) notes = true;
+            if (dashed(lines[i])) { close = i; break; }
+        }
+        if (!notes || close == SIZE_MAX) return false;
+        std::vector<std::string> head;
+        for (size_t i = 0; i < open; ++i)
+            if (!trim(lines[i]).empty()) head.push_back(trim(lines[i]));
+        if (head.empty()) return false;
+        title = head[0];
+        author = head.size() >= 2 ? head.back() : std::string();   // 題名と著者名の間に副題・訳者があることもある
+        to = close + 1;
+        return true;
+    }
+
+    void convertText(const std::string& bytes, bool notationOn) {
+        doc = parseMarkdown(std::string());
+        const text::DecodedText dec = text::decodeText(bytes, encodingOption(opts.encoding));
+        sourceEncoding = dec.encoding;
+        if (dec.invalid)
+            warnings.push_back(std::to_string(dec.invalid) + " bytes could not be read as " +
+                               text::encodingName(dec.encoding));
+
+        std::vector<std::string> lines;   // 改行は CR LF・LF・CR
+        for (size_t i = 0; i <= dec.utf8.size();) {
+            size_t j = dec.utf8.find_first_of("\r\n", i);
+            if (j == std::string::npos) j = dec.utf8.size();
+            lines.push_back(dec.utf8.substr(i, j - i));
+            if (j == dec.utf8.size()) break;
+            i = j + ((dec.utf8[j] == '\r' && j + 1 < dec.utf8.size() && dec.utf8[j + 1] == '\n') ? 2 : 1);
+        }
+        if (!lines.empty() && lines.back().empty()) lines.pop_back();   // 最後の改行
+
+        size_t first = 0;
+        if (notationOn) {
+            std::string t, a;
+            size_t to = 0;
+            if (aozoraHeader(lines, to, t, a)) {
+                if (opts.title.empty()) opts.title = t;
+                if (opts.author.empty()) opts.author = a;
+                first = to;
+                while (first < lines.size() && trim(lines[first]).empty()) ++first;   // 説明の後の空行も
+            }
+            // 文書全体の言語: 空行を除く最初の行が ［＃言語 xx］ だけ
+            for (size_t i = first; i < lines.size(); ++i) {
+                if (trim(lines[i]).empty()) continue;
+                if (const auto lang = notation::documentLanguage(lines[i])) {
+                    opts.lang = *lang;
+                    lines[i].clear();
+                    first = i + 1;
+                }
+                break;
+            }
+        }
+
+        setupFonts();
+        if (fontsChanged) shapeCache = std::make_shared<inl::ShapeCache>();
+        setupStyles();
+        titleBlock();
+        if (opts.toc) addToc();
+        sources.assign(flow.blocks.size(), SourceRange{0, static_cast<int>(std::min(first, lines.size()))});
+
+        const bool vertical = verticalWriting();
+        ParagraphStyle ps = plainPstyle;   // 1 行 = 1 段落。一字下げは書いた全角空白のまま
+        if (!opts.justify) ps.align = Align::Start;
+        const Pt blankSize = static_cast<Pt>(opts.size * opts.lineHeight);
+
+        notation::Options no;
+        no.vertical = vertical;
+        no.tcyDigits = std::clamp(opts.tcyDigits, 0, 4);
+        no.aozora = true;
+        notation::State st;
+        block::BreakKind pendingBreak = block::BreakKind::Auto;
+        auto add = [&](size_t line) {
+            sources.resize(flow.blocks.size(), SourceRange{static_cast<int>(line), static_cast<int>(line + 1)});
+        };
+        for (size_t i = first; i < lines.size(); ++i) {
+            const std::string& line = lines[i];
+            if (!notationOn) {
+                if (trim(line).empty()) {
+                    flow.addSpacer(blankSize);
+                } else {
+                    inl::Paragraph p = inl::Paragraph::plain(u16(line), body, ps);
+                    p.runs[0].literal = true;
+                    flow.addParagraph(std::move(p));
+                }
+                add(i);
+                continue;
+            }
+            const notation::Line l = notation::parseLine(line, st, no);
+            if (l.pageBreakBefore) pendingBreak = block::BreakKind::Page;
+            else if (l.columnBreakBefore && pendingBreak == block::BreakKind::Auto) pendingBreak = block::BreakKind::Column;
+            if (l.role == notation::LineRole::Hidden) continue;
+            if (l.role == notation::LineRole::Blank) {
+                block::SpacerBlock sp;
+                sp.size = blankSize;
+                sp.block.breakBefore = pendingBreak;
+                pendingBreak = block::BreakKind::Auto;
+                flow.blocks.push_back(std::move(sp));
+                add(i);
+                continue;
+            }
+            const bool heading = l.role == notation::LineRole::Heading;
+            TextStyle base = body;
+            if (heading) {
+                const double scale[4] = {1.0, 1.35, 1.15, 1.05};
+                base = textStyle(opts.fontBody, opts.size * scale[std::clamp(l.headingLevel, 1, 3)]);
+                base.font.weight = 700;
+                base.language = body.language;
+            }
+            inl::Paragraph p = textParagraph(l, base, vertical);
+            p.style = heading ? headPstyle : ps;
+            if (heading) p.style.lineHeight = static_cast<float>(opts.lineHeight);
+            p.style.firstLineIndent = l.indentEm;
+            p.style.hangingIndent = l.wrapIndentEm;
+            block::BlockStyle bs;
+            bs.breakBefore = pendingBreak;
+            pendingBreak = block::BreakKind::Auto;
+            if (l.endAlignEm) {
+                p.style.align = Align::End;
+                bs.endIndent = static_cast<Pt>(*l.endAlignEm * base.size);
+            }
+            if (heading) {
+                bs.keepWithNext = true;
+                bs.spaceBefore = static_cast<Pt>(opts.size * 0.5);
+                bs.spaceAfter = static_cast<Pt>(opts.size * 0.5);
+                flow.addHeading(std::move(p), std::clamp(l.headingLevel, 1, 3), bs, false);
+            } else {
+                flow.addParagraph(std::move(p), bs);
+            }
+            add(i);
+        }
+        sources.resize(flow.blocks.size(), SourceRange{static_cast<int>(lines.size()), static_cast<int>(lines.size())});
+    }
+
+    /// 解いた行 → 段落（言語・太字・斜体・傍線・正立の略語で run を分ける）
+    inl::Paragraph textParagraph(const notation::Line& l, const TextStyle& base, bool vertical) {
+        inl::Paragraph p;
+        std::u16string t = l.text;
+        const std::vector<notation::LanguageSpan> langs = notation::languageRuns(l, opts.latinLanguage);
+        if (vertical && opts.verticalQuotes) {
+            // 縦書きの和文の “ ” は 〝 〟 で組む（多くのフォントで “ ” は横倒しになる）。長さが同じなので位置はずれない
+            for (const auto& r : langs) {
+                if (!r.language.empty() && r.language.compare(0, 2, "ja") != 0) continue;
+                if (r.language.empty() && lower(body.language).compare(0, 2, "ja") != 0) continue;
+                for (size_t i = r.start; i < r.end; ++i) {
+                    if (t[i] == u'\u201C') t[i] = u'\u301D';
+                    else if (t[i] == u'\u201D') t[i] = u'\u301F';
+                }
+            }
+        }
+        const auto upright = vertical ? notation::uprightAbbreviations(l, std::clamp(opts.uprightCapitals, 0, 6))
+                                      : std::vector<std::pair<size_t, size_t>>{};
+        std::vector<size_t> cuts{0, t.size()};
+        for (const auto& r : langs) { cuts.push_back(r.start); cuts.push_back(r.end); }
+        for (const auto& s : l.styles) { cuts.push_back(s.start); cuts.push_back(s.end); }
+        for (const auto& u : upright) { cuts.push_back(u.first); cuts.push_back(u.second); }
+        std::sort(cuts.begin(), cuts.end());
+        cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+        for (size_t k = 0; k + 1 < cuts.size(); ++k) {
+            const size_t a = cuts[k], b = cuts[k + 1];
+            if (a >= b || b > t.size()) continue;
+            TextStyle st = base;
+            for (const auto& r : langs)
+                if (r.start <= a && b <= r.end && !r.language.empty()) st.language = r.language;
+            for (const auto& s : l.styles) {
+                if (!(s.start <= a && b <= s.end)) continue;
+                if (s.style == notation::SpanStyle::Bold) st.font.weight = 700;
+                else if (s.style == notation::SpanStyle::Italic) st.font.italic = true;
+                else st.underline = TextDecoration{};
+            }
+            for (const auto& u : upright)
+                if (u.first <= a && b <= u.second) st.orientation = TextOrientation::Upright;
+            inl::InlineRun run{t.substr(a, b - a), st};
+            run.literal = true;   // テキストの {…} は置換しない
+            p.runs.push_back(std::move(run));
+        }
+        if (p.runs.empty()) p.runs.push_back(inl::InlineRun{std::u16string(), base});
+        p.annotations = l.annotations;
+        if (opts.rubyOffset != 0.0)
+            for (auto& a : p.annotations)
+                if (a.type == inl::AnnotationType::Ruby) a.offset = static_cast<float>(opts.rubyOffset);
+        return p;
     }
 
     void addWarnings(const std::vector<std::string>& w) {
@@ -1489,9 +1791,13 @@ struct Converter::Impl {
                 if (m.start > pos) emit(s, base, t.substr(pos, m.start - pos));
                 const size_t start = s.pos;
                 emit(s, base, m.base);
-                inl::Annotation ann = inl::Annotation::ruby(start, s.pos, m.ruby);
-                if (opts.rubyOffset != 0.0) ann.offset = static_cast<float>(opts.rubyOffset);
-                s.p->annotations.push_back(std::move(ann));
+                if (m.kind == RubyMatch::Ruby) {
+                    inl::Annotation ann = inl::Annotation::ruby(start, s.pos, m.ruby);
+                    if (opts.rubyOffset != 0.0) ann.offset = static_cast<float>(opts.rubyOffset);
+                    s.p->annotations.push_back(std::move(ann));
+                } else if (m.kind == RubyMatch::Emphasis) {
+                    s.p->annotations.push_back(inl::Annotation::emphasis(start, s.pos));
+                }
                 pos = m.end;
                 i = m.end;
                 continue;
@@ -1764,6 +2070,7 @@ font::FontSet& Converter::fonts() { return impl_->fonts; }
 obj::ObjectRegistry* Converter::registry() { return impl_->registry.get(); }
 const std::vector<std::string>& Converter::warnings() const { return impl_->warnings; }
 const std::vector<SourceRange>& Converter::sourceRanges() const { return impl_->sources; }
+std::optional<text::TextEncoding> Converter::sourceEncoding() const { return impl_->sourceEncoding; }
 
 // ------------------------------------------------------------------------------
 // 入口

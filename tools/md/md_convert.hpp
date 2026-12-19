@@ -3,11 +3,13 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "md_yaml.hpp"
 #include "typeset/block/block.hpp"
+#include "typeset/text/encoding.hpp"
 #include "typeset/font/font_set.hpp"
 #include "typeset/obj/object.hpp"
 #include "typeset/page/flow_layouter.hpp"
@@ -77,6 +79,14 @@ struct Options {
     int tabWidth = 4;
     bool balanceLastPage = true;
     bool drawGuides = false;
+    /// 入力の種類: markdown / text（ルビ・傍点・青空文庫の注記を読むテキスト。docs/text-notation.md）/ plain（そのまま）
+    std::string format = "markdown";
+    /// text / plain の文字コード: auto（判定する）/ utf-8 / utf-8-bom / utf-16le / utf-16be / shift_jis
+    std::string encoding = "auto";
+    int tcyDigits = 2;                      ///< text の縦書きで自動の縦中横にする半角数字の桁数（0〜4）
+    std::string latinLanguage = "en";       ///< text で英字の続きに付ける言語（空なら付けない）
+    bool verticalQuotes = true;             ///< text の縦書きで和文の “ ” を 〝 〟 で組む
+    int uprightCapitals = 0;                ///< text の縦書きで正立させる略語の字数（0 = しない）
 
     /// mapping の値で上書きする。知らないキーは警告を返す
     std::vector<std::string> update(const Value& map);
@@ -121,7 +131,7 @@ public:
     Converter& operator=(const Converter&) = delete;
 
     /**
-     * Markdown（UTF-8）→ Flow。何度呼んでもよい（エディタのプレビューで書き換えのたびに変換し直すなど）。呼ぶたびに
+     * Markdown（UTF-8）→ Flow。format が text / plain なら、markdown はファイルのバイト列のまま渡す（文字コードを判定して読む）。何度呼んでもよい（エディタのプレビューで書き換えのたびに変換し直すなど）。呼ぶたびに
      * 前の Flow・行範囲・警告を捨て、設定を構築時のものに戻してから front matter と overrides を当て直す。フォントは
      * 前と同じキー・同じ指定なら開いたものをそのまま使う
      */
@@ -148,6 +158,8 @@ public:
      * ブロック（罫線・題・目次・索引など）は前後のブロックの間（前の終わり〜次の始め）にする
      */
     const std::vector<SourceRange>& sourceRanges() const;
+    /// format が text / plain のとき、読んだ文字コード（markdown では UTF-8 として扱うので nullopt）
+    std::optional<text::TextEncoding> sourceEncoding() const;
 
 private:
     struct Impl;

@@ -129,6 +129,11 @@ EmphasisMark parseMark(const std::string& s) {
     if (v == "dot") return EmphasisMark::Dot;
     if (v == "circle" || v == "filledcircle") return EmphasisMark::FilledCircle;
     if (v == "opencircle") return EmphasisMark::OpenCircle;
+    if (v == "triangle" || v == "filledtriangle") return EmphasisMark::FilledTriangle;
+    if (v == "opentriangle") return EmphasisMark::OpenTriangle;
+    if (v == "doublecircle") return EmphasisMark::DoubleCircle;
+    if (v == "bullseye") return EmphasisMark::Bullseye;
+    if (v == "cross") return EmphasisMark::Cross;
     return EmphasisMark::Sesame;
 }
 

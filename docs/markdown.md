@@ -299,11 +299,16 @@ $$ (eq-gauss)
 ```markdown
 ｜組版《くみはん》     ← 青空文庫形式（| でも可）
 漢字《かんじ》         ← 直前の漢字の連続に付く
+《《傍点》》           ← 傍点（ゴマ）
+｜《                   ← 《 をそのまま出す
 {東京|とうきょう}      ← 波括弧形式
 ```
 
+`｜` `《》` `《《》》` の規則（親文字 20 字・ルビ 50 字まで、漢字の続きが 20 字を超えれば末尾の 20 字に付く等）は
+[テキストの記法](text-notation.md) と同じです。
+
 縦組み（`writing: vertical`）では数字や欧文は横倒しになり、ルビは右側、脚注は段の左端に付きます。
-縦中横や圏点は Markdown 記法を用意していないので、必要なら Python API（`Annotation`）で組んでください。
+縦中横や傍点の種類は Markdown 記法を用意していないので、必要なら Python API（`Annotation`）で組んでください。
 
 ### 改ページ・段組・目次・索引
 
@@ -356,6 +361,19 @@ pages = conv.layout()
 |---|---|
 | `--set KEY=VALUE`（複数可） | front matter と同じキーを 1 つ上書きする（`--set links=inline`、`--set margin={top: 15}`） |
 | `--timings` | 変換・組版・PDF・PNG の時間を出す |
+
+入力が `.txt` なら [テキストの記法](text-notation.md)（ルビ・傍点・青空文庫の注記）で読み、既定は縦組みです
+（`--set writing=horizontal` で横組み）。文字コードは判定します（UTF-8・UTF-16・Shift_JIS）。テキスト用の設定は次のとおりで、
+`--set` で渡します（C++ 版だけ）。
+
+| キー | 既定 | 内容 |
+|---|---|---|
+| `format` | `markdown`（`.txt` なら `text`） | `markdown` / `text`（記法を読む）/ `plain`（記法を読まず、1 行 = 1 段落でそのまま） |
+| `encoding` | `auto` | `auto` / `utf-8` / `utf-8-bom` / `utf-16le` / `utf-16be` / `shift_jis` |
+| `tcy-digits` | 2 | 縦組みで自動の縦中横にする半角数字の桁数（0〜4） |
+| `latin-language` | `en` | 英字の続きに付ける言語（ハイフネーションと欧文の組み方に効く。空なら付けない） |
+| `vertical-quotes` | true | 縦組みの和文の “ ” を 〝 〟 で組む |
+| `upright-capitals` | 0 | 縦組みで正立させる大文字の略語の字数（`NHK` など。0 = しない） |
 
 ```bash
 ./build/x64-windows/tools/md2pdf/Release/md2pdf.exe report.md -o report.pdf --png 90

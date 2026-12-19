@@ -84,6 +84,8 @@ set(TYPESET_SOURCES
     src/obj/svg_import.cpp
     # text: Unicode / JLReq のテーブル
     src/text/utf.cpp
+    src/text/encoding.cpp
+    src/notation/notation.cpp
     src/text/char_class.cpp
     src/text/spacing_table.cpp
     src/text/orientation.cpp

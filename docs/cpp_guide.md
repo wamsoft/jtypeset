@@ -229,6 +229,19 @@ for (const std::string& w : conv.warnings()) { /* 読めない画像・未対応
 const auto& ranges = conv.sourceRanges();          // Flow のブロックごとの元の行範囲（エディタとの同期）
 ```
 
+プレーンテキストは `format` を overrides で渡し、ファイルのバイト列をそのまま `convert` に渡す（文字コードを判定して読む。
+判定した文字コードは `conv.sourceEncoding()`）。記法は [テキストの記法](text-notation.md)。行ごとに解くだけなら
+`typeset/notation/notation.hpp` の `notation::parseLine`（エディタの色分け用の記法の範囲も返す）、文字コードは
+`typeset/text/encoding.hpp` の `text::decodeText` / `encodeText`（保存のときに元の文字コードへ戻す）を直接使える。
+
+```cpp
+md::Value ov = md::Value::makeMap();
+ov.set("format", md::Value::makeString("text"));        // text / plain
+ov.set("writing", md::Value::makeString("vertical"));
+md::Converter textConv(md::Options{}, "path/to/doc-folder", ov);
+textConv.convert(fileBytes);                             // UTF-8・UTF-16・Shift_JIS
+```
+
 ダウンロードした文書など**信頼できない Markdown** を開くときは `md::Safety::untrusted()` を渡す。外部コマンドのハンドラ
 （`math.handler: command`）を使わない、文書のフォルダの外のネットワークのパス（UNC・シンボリックリンク経由も）を開かない、
 読むファイルの大きさと画像の画素数に上限を付ける。front matter からは変えられない。入れ子の深さ・脚注の展開回数・mermaid の
