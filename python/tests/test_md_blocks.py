@@ -128,6 +128,13 @@ class NestedBlocksTest(unittest.TestCase):
         self.assertTrue(on.opts.cjk_emphasis)
         self.assertFalse(off.opts.cjk_emphasis)
 
+    def test_column_gap_default(self):
+        # 段間は 0 なら 2 字（本文の大きさの 2 倍。C++ 版と同じ）。決めたものはそのまま
+        two = convert.build_flow("---\ncolumns: 2\nsize: 10\n---\n本文\n")
+        self.assertAlmostEqual(two.page_sequence().master.column_gap, 20.0)
+        given = convert.build_flow("---\ncolumns: 2\ncolumn-gap: 12\n---\n本文\n")
+        self.assertAlmostEqual(given.page_sequence().master.column_gap, 12.0)
+
 
 if __name__ == "__main__":
     unittest.main()

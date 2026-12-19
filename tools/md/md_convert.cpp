@@ -1958,7 +1958,8 @@ struct Converter::Impl {
         const std::string up = upper(o.paper);
         seq.master.margin = parseMargins(o.margin, (up == "A4" || up == "B5") ? 20.0 : 16.0);
         seq.master.columns = std::max(1, o.columns);
-        if (o.columnGap != 0.0) seq.master.columnGap = static_cast<Pt>(o.columnGap);
+        // 段間は 0 なら既定の 2 字（本文の大きさの 2 倍）。決めないと段がくっつく
+        seq.master.columnGap = static_cast<Pt>(o.columnGap != 0.0 ? o.columnGap : 2.0 * o.size);
         const TextStyle running = textStyle(o.fontHeading, o.size * 0.8);
         std::string header;
         if (o.hasHeader) header = o.header;

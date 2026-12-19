@@ -569,6 +569,43 @@ TEST_CASE("md: 設定の上書き（コマンドライン）は front matter よ
     CHECK(conv.warnings().empty());
 }
 
+TEST_CASE("md: 段間は 0 なら 2 字で、組んだ段が重ならない") {
+    if (!haveFonts()) return;
+    for (const char* writing : {"horizontal", "vertical"}) {
+        Converter conv(Options{}, ".", Value::makeMap());
+        std::string src = std::string("---\npaper: A5\ncolumns: 2\nsize: 10\nwriting: ") + writing + "\n---\n";
+        for (int i = 0; i < 30; ++i) src += "段組の本文の段落。段と段の間が空いて、行が隣の段へはみ出さないことを確かめる長い文。\n\n";
+        conv.convert(src);
+        const auto seq = conv.pageSequence();
+        CHECK(seq.master.columnGap == doctest::Approx(20.0f));
+        const bool vertical = seq.master.writingMode != WritingMode::HorizontalTb;
+        const std::vector<page::Page> pages = conv.layout(seq);
+        REQUIRE(!pages.empty());
+        const Rect body = seq.master.bodyRect(1);
+        const auto cols = seq.master.columnRects(body, 2, seq.master.columnGap);
+        // 1 ページ目の本文のグリフのペン位置は、どちらかの段の中。段の間には無い
+        size_t inGap = 0, total = 0;
+        for (const dl::Item& it : pages[0].dl.items) {
+            const auto* run = std::get_if<dl::GlyphRun>(&it);
+            if (!run) continue;
+            for (const dl::Glyph& g : run->glyphs) {
+                const float p = vertical ? g.pos.y : g.pos.x;
+                const float gap0 = vertical ? cols[0].bottom() : cols[0].right();
+                const float gap1 = vertical ? cols[1].y : cols[1].x;
+                if (!body.contains(g.pos)) continue;   // 柱・ノンブル
+                if (p > gap0 + 0.5f && p < gap1 - 0.5f) ++inGap;
+                ++total;
+            }
+        }
+        CHECK(total > 100);
+        CHECK(inGap == 0);
+    }
+    // 決めた段間はそのまま
+    Converter conv(Options{}, ".", Value::makeMap());
+    conv.convert("---\ncolumns: 2\ncolumn-gap: 12\n---\n本文\n");
+    CHECK(conv.pageSequence().master.columnGap == doctest::Approx(12.0f));
+}
+
 TEST_CASE("md: コードの色付け（Lexilla）") {
     if (!highlightAvailable()) return;
     CHECK(highlightSupports("CPP"));

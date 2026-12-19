@@ -43,7 +43,7 @@ struct Options {
     std::string kinsoku = "strict";         ///< strict / normal / loose
     double rubyOffset = 0.0;
     int columns = 1;
-    double columnGap = 0.0;                 ///< pt（0 = 既定）
+    double columnGap = 0.0;                 ///< pt（0 = 既定の 2 字 = 本文の大きさの 2 倍）
     Value margin;                           ///< mm。数値、または {top, bottom, inner, outer}
     Value fonts = Value::makeList();        ///< パス、または {path, key, index, family, weight, italic, languages, lazy}
     Value fontLanguages = Value::makeMap(); ///< 言語 → 先に試す family の列
