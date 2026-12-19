@@ -255,7 +255,7 @@ pages, warnings = convert_file("report.md", "report.pdf", Options(), png_dpi=0,
 | `direction` | auto / ltr / rtl（段落の基底方向） | auto |
 | `wrap` `kinsoku` `ruby-offset` | 折返しの方式 / 禁則の強さ / ルビと親文字の間隔（em） | mixed / strict / 0 |
 | `lang` `hyphenation` | 本文の言語（BCP47）／ 欧文のハイフネーションのパターン（`hyph-en-us.tex` のパス、または `{en: パス}`） | ja / 無し |
-| `columns` `column-gap` | 段数と段間（pt） | 1 |
+| `columns` `column-gap` | 段数と段間（pt。段間の 0 は 2 字） | 1・0 |
 | `margin` | mm。数値または `{top, bottom, inner, outer}` | 20（A5 等は 16） |
 | `fonts` | フォントファイルの列（`{path, key, index, family, weight, italic, languages, lazy}` も可。family 等を書くか `lazy: true` にすると初回使用時に開く）。無ければ `data/` の Noto → OS のフォント | |
 | `font-languages` | 言語 → 先に試す family の列（`{zh: [sans-sc]}`） | |

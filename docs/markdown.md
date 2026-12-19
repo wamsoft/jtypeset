@@ -96,7 +96,7 @@ hyphenation: hyph-en-us.tex   # 欧文のハイフネーション（TeX のパ�
 kinsoku: strict           # strict / normal / loose（禁則の強さ。狭い段では normal / loose で行末が揃いやすい）
 ruby-offset: 0            # ルビと親文字の間隔（親文字の em）
 columns: 1
-column-gap: 0             # 段間（pt。0 で既定）
+column-gap: 0             # 段間（pt。0 で既定の 2 字 = 本文の大きさの 2 倍）
 margin: 20                # mm。{top: 25, bottom: 20, inner: 22, outer: 18} も可
 fonts:                    # フォントファイル（相対パスは Markdown の場所から）
   - fonts/NotoSerifJP-Regular.otf

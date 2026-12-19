@@ -95,7 +95,7 @@ class Options:
     kinsoku: str = "strict"           # strict / normal / loose（禁則の強さ）
     ruby_offset: float = 0.0          # ルビと親文字の間隔（親文字の em）
     columns: int = 1
-    column_gap: float = 0.0           # pt（0 = 既定）
+    column_gap: float = 0.0           # pt（0 = 既定の 2 字 = 本文の大きさの 2 倍）
     margin: Any = None                # mm。数値、または {top, bottom, inner, outer}
     fonts: List[Any] = field(default_factory=list)   # ファイルパス、または {path, key, index, family, weight, italic, languages, lazy}
     font_languages: Dict[str, Any] = field(default_factory=dict)   # 言語 → 先に試す family（キー）の列
@@ -1225,8 +1225,8 @@ class Converter:
         seq.master.writing_mode = ts.WritingMode.VERTICAL_RL if vertical else ts.WritingMode.HORIZONTAL_TB
         seq.master.margin = parse_margins(o.margin, 20.0 if o.paper.upper() in ("A4", "B5") else 16.0)
         seq.master.columns = max(1, int(o.columns))
-        if o.column_gap:
-            seq.master.column_gap = float(o.column_gap)
+        # 段間は 0 なら既定の 2 字（本文の大きさの 2 倍）。決めないと段がくっつく
+        seq.master.column_gap = float(o.column_gap) if o.column_gap else 2.0 * float(o.size)
         running = ts.TextStyle(o.font_heading, o.size * 0.8)
         header = o.header if o.header is not None else ("{title}" if o.title else None)
         if header:
