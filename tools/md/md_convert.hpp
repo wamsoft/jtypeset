@@ -81,7 +81,8 @@ struct Options {
     bool drawGuides = false;
     /// 入力の種類: markdown / text（ルビ・傍点・青空文庫の注記を読むテキスト。docs/text-notation.md）/ plain（そのまま）
     std::string format = "markdown";
-    /// text / plain の文字コード: auto（判定する）/ utf-8 / utf-8-bom / utf-16le / utf-16be / shift_jis
+    /// text / plain の文字コード: auto（判定する）/ utf-8 / utf-8-bom / utf-16le / utf-16be / shift_jis（CP932）/
+    /// shift_jis_x0208 / shift_jis_2004（text::encodingFromName の名前）
     std::string encoding = "auto";
     int tcyDigits = 2;                      ///< text の縦書きで自動の縦中横にする半角数字の桁数（0〜4）
     std::string latinLanguage = "en";       ///< text で英字の続きに付ける言語（空なら付けない）

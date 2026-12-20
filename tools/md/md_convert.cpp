@@ -913,14 +913,7 @@ struct Converter::Impl {
     // ---- テキスト（format: text / plain。記法は docs/text-notation.md）----
 
     static std::optional<text::TextEncoding> encodingOption(const std::string& name) {
-        std::string n = lower(name);
-        n.erase(std::remove_if(n.begin(), n.end(), [](char c) { return c == '-' || c == '_' || c == ' '; }), n.end());
-        if (n == "utf8") return text::TextEncoding::Utf8;
-        if (n == "utf8bom") return text::TextEncoding::Utf8Bom;
-        if (n == "utf16le" || n == "utf16") return text::TextEncoding::Utf16LE;
-        if (n == "utf16be") return text::TextEncoding::Utf16BE;
-        if (n == "shiftjis" || n == "sjis" || n == "cp932" || n == "windows31j") return text::TextEncoding::ShiftJis;
-        return std::nullopt;   // auto
+        return text::encodingFromName(name);   // auto・知らない名前は判定する
     }
 
     bool verticalWriting() const {
