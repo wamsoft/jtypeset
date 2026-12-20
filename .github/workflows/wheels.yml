@@ -6,7 +6,9 @@
 #   版の数（5 回）だけビルドする。そこで
 #     - vcpkg のバイナリキャッシュを決まったディレクトリ（files プロバイダ）に置く。2 本目以降は取り出すだけになり、
 #       actions/cache で次の実行にも持ち越す（キャッシュは ABI のハッシュで引くので取り違えない）
-#     - 本体と MicroTeX のコンパイルは sccache で使い回す（Windows は sccache を使うため Ninja ＋ MSVC 環境で組む）
+#     - 本体と MicroTeX のコンパイルは sccache で使い回す（Windows は sccache を使うため Ninja ＋ MSVC 環境で組む）。
+#       sccache はパスもキーに含むので、CI では build ディレクトリを 1 か所に固定し（SKBUILD_BUILD_DIR）、
+#       版ごとに CIBW_BEFORE_BUILD で消してから組む（CMake のキャッシュは版をまたいで共有しない）
 # - 公開は PyPI の Trusted Publishing（OIDC）。PyPI 側で publisher（owner: wamsoft, repo: jtypeset,
 #   workflow: wheels.yml, environment: pypi）を登録しておく。API トークンの secret は要らない
 # - 手動実行（workflow_dispatch）では wheel を作るだけで公開しない
@@ -51,13 +53,13 @@ jobs:
             arch: AMD64
           - os: ubuntu-latest
             arch: x86_64
-          # macOS は Apple Silicon のランナーで両アーキテクチャを作る（Intel ランナー macos-13 は少なく待ちが長い）。
+          # macOS は Apple Silicon のランナーで両アーキテクチャを作る（Intel ランナーは少なく待ちが長い。macos-14 は提供終了）。
           # x86_64 は cibuildwheel のクロスビルド。vcpkg の依存も triplet を x64-osx にして x86_64 で作る
-          - os: macos-14
+          - os: macos-15
             arch: arm64
             triplet: arm64-osx
             cmake_arch: arm64
-          - os: macos-14
+          - os: macos-15
             arch: x86_64
             triplet: x64-osx
             cmake_arch: x86_64
@@ -108,14 +110,18 @@ jobs:
           CIBW_BUILD: "cp39-* cp310-* cp311-* cp312-* cp313-*"
           CIBW_SKIP: "*-musllinux_* *-win32 *_i686"
           CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
+          CIBW_BEFORE_BUILD: python -c "import shutil; shutil.rmtree('build/skbuild/cibw', ignore_errors=True)"
+          CIBW_BEFORE_TEST: sccache --show-stats
           # Windows / macOS: ホストの vcpkg
           CIBW_ENVIRONMENT_WINDOWS: >-
             VCPKG_ROOT='${{ github.workspace }}\vcpkg'
+            SKBUILD_BUILD_DIR=build/skbuild/cibw
             VCPKG_BINARY_SOURCES='clear;files,${{ runner.temp }}\vcpkg-bincache,readwrite'
             CMAKE_GENERATOR=Ninja
             CMAKE_ARGS='-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache'
           CIBW_ENVIRONMENT_MACOS: >-
             VCPKG_ROOT='${{ github.workspace }}/vcpkg'
+            SKBUILD_BUILD_DIR=build/skbuild/cibw
             VCPKG_BINARY_SOURCES='clear;files,${{ runner.temp }}/vcpkg-bincache,readwrite'
             CMAKE_ARGS='-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache'
             MACOSX_DEPLOYMENT_TARGET=11.0
@@ -136,15 +142,11 @@ jobs:
             sccache --version
           CIBW_ENVIRONMENT_LINUX: >-
             VCPKG_ROOT=/opt/vcpkg VCPKG_FORCE_SYSTEM_BINARIES=1
+            SKBUILD_BUILD_DIR=build/skbuild/cibw
             VCPKG_BINARY_SOURCES='clear;files,/host${{ runner.temp }}/vcpkg-bincache,readwrite'
             CMAKE_ARGS='-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache'
           CIBW_TEST_REQUIRES: markdown-it-py mdit-py-plugins PyYAML
           CIBW_TEST_COMMAND: python -c "import jtypeset, jtypeset.md; print(jtypeset.__version__)"
-
-      - name: sccache stats
-        if: runner.os != 'Linux'
-        shell: bash
-        run: sccache --show-stats
 
       # artifact のアップロードは GitHub 側で "Upload progress stalled" になることがあるので 1 回だけ再試行する
       - uses: actions/upload-artifact@v4
