@@ -36,7 +36,7 @@ if(TYPESET_BUILD_VIEWER)
     list(APPEND VCPKG_MANIFEST_FEATURES "viewer")
 endif()
 
-project(typeset VERSION 0.2.0 LANGUAGES C CXX)
+project(typeset VERSION 0.3.0 LANGUAGES C CXX)
 if(COMMAND typeset_msvc_english_output)
     typeset_msvc_english_output()
 endif()
