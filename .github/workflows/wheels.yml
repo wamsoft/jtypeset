@@ -1,8 +1,12 @@
 # Python パッケージ jtypeset の wheel / sdist を作り、タグ v* で PyPI に公開する
 #
 # - wheel は cibuildwheel（Windows x64 / Linux x86_64 manylinux / macOS arm64・x86_64、CPython 3.9〜3.13）
-# - 依存は vcpkg。manylinux コンテナでは CIBW_BEFORE_ALL で vcpkg を bootstrap する（freetype / harfbuzz をソースから
-#   ビルドするので初回は時間がかかる。ビルド結果は vcpkg の binary cache に乗らないので毎回 10〜20 分程度）
+# - 依存は vcpkg。manylinux コンテナでは CIBW_BEFORE_ALL で vcpkg を bootstrap する
+# - wheel は Python の版ごとに別の build ディレクトリで組むので、そのままだと依存（vcpkg）と本体・MicroTeX を
+#   版の数（5 回）だけビルドする。そこで
+#     - vcpkg のバイナリキャッシュを決まったディレクトリ（files プロバイダ）に置く。2 本目以降は取り出すだけになり、
+#       actions/cache で次の実行にも持ち越す（キャッシュは ABI のハッシュで引くので取り違えない）
+#     - 本体と MicroTeX のコンパイルは sccache で使い回す（Windows は sccache を使うため Ninja ＋ MSVC 環境で組む）
 # - 公開は PyPI の Trusted Publishing（OIDC）。PyPI 側で publisher（owner: wamsoft, repo: jtypeset,
 #   workflow: wheels.yml, environment: pypi）を登録しておく。API トークンの secret は要らない
 # - 手動実行（workflow_dispatch）では wheel を作るだけで公開しない
@@ -65,6 +69,26 @@ jobs:
         with:
           python-version: "3.12"
 
+      # vcpkg のバイナリキャッシュ。Linux はコンテナから /host 経由で同じディレクトリに書く
+      - name: vcpkg binary cache dir
+        shell: bash
+        run: mkdir -p "${{ runner.temp }}/vcpkg-bincache"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-bincache
+          key: vcpkg-bincache-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}
+          restore-keys: |
+            vcpkg-bincache-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('vcpkg.json') }}-
+            vcpkg-bincache-${{ matrix.os }}-${{ matrix.arch }}-
+
+      # sccache（Windows / macOS はホスト。Linux は CIBW_BEFORE_ALL_LINUX でコンテナに入れる）
+      - uses: mozilla-actions/sccache-action@v0.0.9
+        if: runner.os != 'Linux'
+
+      # Windows: sccache は Visual Studio ジェネレーターでは効かないので、MSVC の環境を立てて Ninja で組む
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+
       # Windows / macOS はホストに vcpkg を用意する（manylinux はコンテナ内で bootstrap）
       - uses: lukka/run-vcpkg@v11
         if: runner.os != 'Linux'
@@ -85,9 +109,15 @@ jobs:
           CIBW_SKIP: "*-musllinux_* *-win32 *_i686"
           CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
           # Windows / macOS: ホストの vcpkg
-          CIBW_ENVIRONMENT_WINDOWS: VCPKG_ROOT='${{ github.workspace }}\vcpkg'
+          CIBW_ENVIRONMENT_WINDOWS: >-
+            VCPKG_ROOT='${{ github.workspace }}\vcpkg'
+            VCPKG_BINARY_SOURCES='clear;files,${{ runner.temp }}\vcpkg-bincache,readwrite'
+            CMAKE_GENERATOR=Ninja
+            CMAKE_ARGS='-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache'
           CIBW_ENVIRONMENT_MACOS: >-
             VCPKG_ROOT='${{ github.workspace }}/vcpkg'
+            VCPKG_BINARY_SOURCES='clear;files,${{ runner.temp }}/vcpkg-bincache,readwrite'
+            CMAKE_ARGS='-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache'
             MACOSX_DEPLOYMENT_TARGET=11.0
             SKBUILD_CMAKE_DEFINE='VCPKG_TARGET_TRIPLET=${{ matrix.triplet }};CMAKE_OSX_ARCHITECTURES=${{ matrix.cmake_arch }}'
           # Linux: コンテナ内に vcpkg を入れる。vcpkg.json の builtin-baseline のコミットだけを浅く取って
@@ -100,10 +130,21 @@ jobs:
             git -C /opt/vcpkg remote add origin https://github.com/microsoft/vcpkg.git &&
             git -C /opt/vcpkg fetch --depth 1 origin "$BASE" &&
             git -C /opt/vcpkg checkout FETCH_HEAD &&
-            /opt/vcpkg/bootstrap-vcpkg.sh -disableMetrics
-          CIBW_ENVIRONMENT_LINUX: VCPKG_ROOT=/opt/vcpkg VCPKG_FORCE_SYSTEM_BINARIES=1
+            /opt/vcpkg/bootstrap-vcpkg.sh -disableMetrics &&
+            curl -fsSL https://github.com/mozilla/sccache/releases/download/v0.10.0/sccache-v0.10.0-x86_64-unknown-linux-musl.tar.gz
+            | tar -xz -C /usr/local/bin --strip-components=1 --wildcards '*/sccache' &&
+            sccache --version
+          CIBW_ENVIRONMENT_LINUX: >-
+            VCPKG_ROOT=/opt/vcpkg VCPKG_FORCE_SYSTEM_BINARIES=1
+            VCPKG_BINARY_SOURCES='clear;files,/host${{ runner.temp }}/vcpkg-bincache,readwrite'
+            CMAKE_ARGS='-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache'
           CIBW_TEST_REQUIRES: markdown-it-py mdit-py-plugins PyYAML
           CIBW_TEST_COMMAND: python -c "import jtypeset, jtypeset.md; print(jtypeset.__version__)"
+
+      - name: sccache stats
+        if: runner.os != 'Linux'
+        shell: bash
+        run: sccache --show-stats
 
       # artifact のアップロードは GitHub 側で "Upload progress stalled" になることがあるので 1 回だけ再試行する
       - uses: actions/upload-artifact@v4
