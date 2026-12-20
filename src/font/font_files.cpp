@@ -141,9 +141,13 @@ bool readFace(std::ifstream& f, uint64_t fileSize, uint32_t off, FontFileFace& o
 
 std::string envUtf8(const char* name) {
 #ifdef _WIN32
-    std::wstring w(name, name + std::char_traits<char>::length(name));
-    const wchar_t* v = _wgetenv(w.c_str());
-    return v ? toUtf8(fs::path(v)) : std::string();
+    const std::wstring w(name, name + std::char_traits<char>::length(name));
+    wchar_t* v = nullptr;
+    size_t n = 0;
+    if (_wdupenv_s(&v, &n, w.c_str()) != 0 || !v) return std::string();
+    std::string out = toUtf8(fs::path(v));
+    free(v);
+    return out;
 #else
     const char* v = std::getenv(name);
     return v ? std::string(v) : std::string();
