@@ -4,6 +4,7 @@ add_executable(typeset_tests
     main.cpp
     test_geom.cpp
     test_encoding.cpp
+    test_font_files.cpp
     test_notation.cpp
     test_raster.cpp
     test_inline.cpp

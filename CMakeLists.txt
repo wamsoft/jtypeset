@@ -75,6 +75,7 @@ include(cmake/glyphware.cmake)
 set(TYPESET_SOURCES
     src/geom.cpp
     src/font/font_set.cpp
+    src/font/font_files.cpp
     src/dl/display_list.cpp
     src/dl/item_index.cpp
     src/view/document_view.cpp

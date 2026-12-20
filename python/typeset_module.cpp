@@ -18,6 +18,7 @@
 #include "typeset/backend/raster.hpp"
 #include "typeset/backend/svg_writer.hpp"
 #include "typeset/block/block.hpp"
+#include "typeset/font/font_files.hpp"
 #include "typeset/font/font_set.hpp"
 #include "typeset/image/image.hpp"
 #include "typeset/inl/paragraph.hpp"
@@ -255,6 +256,29 @@ Markdown → PDF は jtypeset.md（jtypeset-md コマンド）。)doc";
         .def_readwrite("italic", &font::FontDeclaration::italic, "None でフォントから")
         .def_readwrite("languages", &font::FontDeclaration::languages, "BCP47。この言語のテキストで先に試される")
         .def_readwrite("ranges", &font::FontDeclaration::ranges, "カバレッジ（空なら開いて cmap を見る）");
+    py::class_<font::FontFileFace>(m, "FontFileFace", "フォントファイルの中の 1 face（read_font_faces / scan_font_dirs が返す）")
+        .def_readonly("path", &font::FontFileFace::path)
+        .def_readonly("face_index", &font::FontFileFace::faceIndex)
+        .def_readonly("family", &font::FontFileFace::family)
+        .def_readonly("subfamily", &font::FontFileFace::subfamily)
+        .def_readonly("weight", &font::FontFileFace::weight)
+        .def_readonly("italic", &font::FontFileFace::italic)
+        .def("__repr__", [](const font::FontFileFace& f) {
+            return "<FontFileFace " + f.family + " " + f.subfamily + " " + f.path + "#" + std::to_string(f.faceIndex) + ">";
+        });
+    m.def("read_font_faces", [](const std::string& path) {
+        std::vector<font::FontFileFace> out;
+        font::readFontFaces(path, out);
+        return out;
+    }, py::arg("path"), "sfnt（TTC を含む）の family・ウェイトなどを読む（必要な表だけ読む）");
+    m.def("scan_font_dirs", &font::scanFontDirs, py::arg("dirs"), py::arg("recursive") = true,
+          "フォルダの中のフォントを並べる");
+    m.def("shared_font_dirs", &font::sharedFontDirs,
+          "共有フォントフォルダ（ユーザーごと → マシン全体）。複数のアプリが同じフォントを 1 組だけ持つための場所");
+    m.def("user_shared_font_dir", &font::userSharedFontDir, "フォントを入れる先（ユーザーごとの共有フォントフォルダ）");
+    m.def("system_font_dirs", &font::systemFontDirs, "OS のフォントのフォルダ（システム ＋ ユーザーフォント）");
+    m.def("font_path_from_env", &font::fontPathFromEnv, py::arg("name") = "JTYPESET_FONT_PATH",
+          "環境変数のフォルダの並び");
     py::class_<font::FontSet>(m, "FontSet",
                               "フォントの集合。load_file / load_bytes で開くか declare で宣言（初回使用時に開く）し、"
                               "TextStyle の family（キーまたは family 名）で引く。同じ family の複数 face から weight / italic の"

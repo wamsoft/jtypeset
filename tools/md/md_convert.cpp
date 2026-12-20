@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <regex>
 #include <stdexcept>
 #include <type_traits>
@@ -16,6 +17,7 @@
 #include "md_tree.hpp"
 #include "typeset/backend/pdf_writer.hpp"
 #include "typeset/backend/raster.hpp"
+#include "typeset/font/font_files.hpp"
 #include "typeset/image/image.hpp"
 #include "typeset/page/flow_layouter.hpp"
 #include "typeset/notation/notation.hpp"
@@ -309,8 +311,25 @@ const std::vector<std::string>& defaultBoldCandidates(const std::string& key) {
 
 bool isAbsolute(const std::string& p) { return u8path(p).is_absolute(); }
 
+
 std::string joinPath(const std::string& base, const std::string& p) {
     return pathString(u8path(base) / u8path(p));
+}
+
+/// 既定のフォントの候補を探す。data/ の候補は文書のフォルダ → 今のフォルダ → 共有フォントフォルダの順
+std::string findDefaultFontIn(const std::string& baseDir, const std::string& cand,
+                              const std::function<bool(const std::string&)>& fileOk) {
+    if (isAbsolute(cand)) return fileOk(cand) ? cand : std::string();
+    const std::string inBase = joinPath(baseDir, cand);
+    if (fileOk(inBase)) return inBase;
+    if (fileOk(cand)) return cand;
+    if (cand.rfind("data/", 0) == 0) {
+        for (const std::string& dir : font::sharedFontDirs()) {
+            const std::string p = joinPath(dir, cand.substr(5));
+            if (fileOk(p)) return p;
+        }
+    }
+    return std::string();
 }
 
 
@@ -565,6 +584,10 @@ struct Converter::Impl {
 
     /// 開いてよいパスか（存在・通常のファイル・大きさ）。ネットワークのパスは文書のフォルダの中だけ（文書自体が共有に
     /// あるとき）。存在を確かめる前に字面で弾くので、弾いたパスにはファイルシステムで触れない
+    std::string findDefaultFont(const std::string& cand) const {
+        return findDefaultFontIn(baseDir, cand, [this](const std::string& p) { return fileOk(p); });
+    }
+
     bool fileOk(const std::string& path) const {
         if (path.empty()) return false;
         if (!safety.allowNetworkPaths && isNetworkPath(path)) {
@@ -652,8 +675,7 @@ struct Converter::Impl {
         for (const char* key : {"serif", "sans", "emoji"}) {
             if (loaded.count(key)) continue;
             for (const std::string& cand : defaultFontCandidates(key)) {
-                std::string full = isAbsolute(cand) ? cand : joinPath(baseDir, cand);
-                if (!fileOk(full)) full = fileOk(cand) ? cand : std::string();
+                const std::string full = findDefaultFont(cand);
                 if (!full.empty() && (reuseFont(key, fontSpec(full, 0, Value())) || loadFont(full, key, 0))) {
                     loaded[key] = true;
                     break;
@@ -664,8 +686,7 @@ struct Converter::Impl {
         for (const char* key : {"serif", "sans"}) {
             if (!loaded.count(key) || loaded.count(std::string(key) + "-bold")) continue;
             for (const std::string& cand : defaultBoldCandidates(key)) {
-                std::string full = isAbsolute(cand) ? cand : joinPath(baseDir, cand);
-                if (!fileOk(full)) full = fileOk(cand) ? cand : std::string();
+                const std::string full = findDefaultFont(cand);
                 if (!full.empty()) {
                     if (reuseFont(std::string(key) + "-bold", fontSpec(full, 0, Value(), "bold"))) break;
                     font::FontDeclaration d;

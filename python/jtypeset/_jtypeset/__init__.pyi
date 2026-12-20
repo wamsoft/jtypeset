@@ -622,6 +622,30 @@ class FontDeclaration:
     @weight.setter
     def weight(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
+class FontFileFace:
+    """
+    フォントファイルの中の 1 face（read_font_faces / scan_font_dirs が返す）
+    """
+    def __repr__(self) -> str:
+        ...
+    @property
+    def face_index(self) -> int:
+        ...
+    @property
+    def family(self) -> str:
+        ...
+    @property
+    def italic(self) -> bool:
+        ...
+    @property
+    def path(self) -> str:
+        ...
+    @property
+    def subfamily(self) -> str:
+        ...
+    @property
+    def weight(self) -> int:
+        ...
 class FontSet:
     """
     フォントの集合。load_file / load_bytes で開くか declare で宣言（初回使用時に開く）し、TextStyle の family（キーまたは family 名）で引く。同じ family の複数 face から weight / italic の最近傍を選び、文字が無ければ次の family へフォールバックする。set_language_fonts で言語ごとに先に試す family を指定できる
@@ -2473,6 +2497,10 @@ def fit_paragraph(fonts: FontSet, paragraph: Paragraph, writing_mode: WritingMod
     """
     行数上限に収まるまで文字サイズを段階的に縮めて組む（吹き出しのフィット）。ParagraphLayout の scale / fits を見る
     """
+def font_path_from_env(name: str = 'JTYPESET_FONT_PATH') -> list[str]:
+    """
+    環境変数のフォルダの並び
+    """
 def image_from_rgba(width: typing.SupportsInt | typing.SupportsIndex, height: typing.SupportsInt | typing.SupportsIndex, rgba: bytes) -> Image:
     ...
 def layout_paragraph(fonts: FontSet, paragraph: Paragraph, writing_mode: WritingMode, line_lengths: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [], default_length: typing.SupportsFloat | typing.SupportsIndex = 200.0) -> ParagraphLayout:
@@ -2491,9 +2519,21 @@ def parse_tagged_text(text: str, options: TagParseOptions) -> TagParseResult:
     """
     タグ付きテキスト（richtext 互換）を段落にする。<b> <i> <u> <s> <sup> <sub> <font> <color> <outline> <shadow> <style> <ruby> <emphasis> <tcy> <warichu> <jidori> <link> <graph> <br> <sp> <eval> とタイミング系（<start> <delay> <wait> <sync> <keywait>）
     """
+def read_font_faces(path: str) -> list[FontFileFace]:
+    """
+    sfnt（TTC を含む）の family・ウェイトなどを読む（必要な表だけ読む）
+    """
 def save_pdf(pages: collections.abc.Sequence[Page], path: str, title: str = '', author: str = '', subset_fonts: bool = True, compress: bool = True) -> tuple[bool, list[str]]:
     """
     ページ列を 1 つの PDF に書く。(ok, warnings) を返す
+    """
+def scan_font_dirs(dirs: collections.abc.Sequence[str], recursive: bool = True) -> list[FontFileFace]:
+    """
+    フォルダの中のフォントを並べる
+    """
+def shared_font_dirs() -> list[str]:
+    """
+    共有フォントフォルダ（ユーザーごと → マシン全体）。複数のアプリが同じフォントを 1 組だけ持つための場所
     """
 def strip_tags(text: str) -> str:
     """
@@ -2502,6 +2542,14 @@ def strip_tags(text: str) -> str:
 def superscript_style(style: TextStyle) -> TextStyle:
     """
     上付き（脚注記号・指数用）のスタイルを作る
+    """
+def system_font_dirs() -> list[str]:
+    """
+    OS のフォントのフォルダ（システム ＋ ユーザーフォント）
+    """
+def user_shared_font_dir() -> str:
+    """
+    フォントを入れる先（ユーザーごとの共有フォントフォルダ）
     """
 CM: float = 28.346458435058594
 HAS_MICROTEX: bool = True
