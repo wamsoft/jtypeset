@@ -127,8 +127,8 @@ int jpegComponentCount(const std::vector<uint8_t>& d) {
 }
 
 /**
- * hb-subset で使用グリフだけを残す。グリフ ID は保持（RETAIN_GIDS）するので、
- * コンテンツストリームの CID はそのまま使える。失敗時は空文字列
+ * hb-subset で使用グリフだけを残す。グリフ ID は保持（RETAIN_GIDS）し、CID-keyed CFF の
+ * charset（GID → CID）も元のまま残るので、コンテンツストリームのコードはそのまま使える。失敗時は空文字列
  */
 std::string subsetFont(const uint8_t* data, size_t size, int faceIndex,
                        const std::set<uint32_t>& gids,
@@ -179,6 +179,23 @@ std::string subsetFont(const uint8_t* data, size_t size, int faceIndex,
     return result;
 }
 
+/**
+ * sfnt から CFF テーブルだけを取り出す（FontFile3 /CIDFontType0C 用）。無ければ空文字列
+ */
+std::string extractCffTable(const char* data, size_t size, int faceIndex) {
+    hb_blob_t* blob = hb_blob_create(data, static_cast<unsigned int>(size), HB_MEMORY_MODE_READONLY,
+                                     nullptr, nullptr);
+    hb_face_t* face = hb_face_create(blob, static_cast<unsigned int>(faceIndex));
+    hb_blob_destroy(blob);
+    hb_blob_t* table = hb_face_reference_table(face, HB_TAG('C', 'F', 'F', ' '));
+    unsigned int len = 0;
+    const char* d = hb_blob_get_data(table, &len);
+    std::string out = (d && len) ? std::string(d, d + len) : std::string();
+    hb_blob_destroy(table);
+    hb_face_destroy(face);
+    return out;
+}
+
 /// サブセットフォント名の接頭辞（6 文字の大文字）。使用グリフ集合から決める
 std::string subsetTag(const std::set<uint32_t>& gids) {
     uint32_t h = 2166136261u;
@@ -207,9 +224,13 @@ struct PdfWriter::Impl {
         SfntInfo sfnt;
         const uint8_t* data = nullptr;
         size_t dataSize = 0;
-        std::set<uint32_t> usedGlyphs;
-        std::map<uint32_t, uint32_t> toUnicode;   ///< GID → コードポイント
+        std::set<uint32_t> usedGlyphs;            ///< GID（サブセット化に渡す）
+        std::map<uint32_t, uint32_t> toUnicode;   ///< コード → コードポイント
         bool embeddable = false;
+
+        /// コンテンツストリームに書くコード（Identity-H なので CID）。glyf と名前付き CFF は GID のまま、
+        /// CID-keyed CFF は charset の CID（GID と違うことがある。hb-subset も charset の CID を残す）
+        uint32_t code(uint32_t gid) const { return sfnt.cid(gid); }
     };
 
     struct Page {
@@ -524,7 +545,7 @@ void PdfWriter::Impl::emitGlyph(FontResource* font, uint32_t gid, float fontSize
     const float d = m.yy;
     out += num(a) + " " + num(b) + " " + num(c) + " " + num(d) + " " +
            num(pen.x) + " " + num(page().height - pen.y) + " Tm\n";
-    out += "<" + hex4(gid) + "> Tj\n";
+    out += "<" + hex4(font->code(gid)) + "> Tj\n";
     out += "ET\n";
 }
 
@@ -566,7 +587,7 @@ void PdfWriter::Impl::drawGlyphRun(const dl::GlyphRun& run, const Matrix& ctm, f
                     cp = 0x10000 + ((static_cast<uint32_t>(c - 0xD800)) << 10) + (c2 - 0xDC00);
                 }
             }
-            font->toUnicode.emplace(g.gid, cp);
+            font->toUnicode.emplace(font->code(g.gid), cp);
         }
 
         if (run.fill && run.fill->maxAlpha() > 0) {
@@ -776,20 +797,20 @@ void PdfWriter::addPage(const dl::DisplayList& list) {
 
 namespace {
 
-/// 使用グリフの幅配列 /W
-std::string buildWidthArray(const glyphware::Face& face, const std::set<uint32_t>& glyphs,
+/// 使用グリフの幅配列 /W。glyphs はコード（CID）→ GID
+std::string buildWidthArray(const glyphware::Face& face, const std::map<uint32_t, uint32_t>& glyphs,
                             float unitsPerEm) {
     if (glyphs.empty()) return std::string();
     std::string out = "[";
     auto it = glyphs.begin();
     while (it != glyphs.end()) {
-        const uint32_t start = *it;
+        const uint32_t start = it->first;
         std::vector<int> run;
         uint32_t expected = start;
-        while (it != glyphs.end() && *it == expected) {
+        while (it != glyphs.end() && it->first == expected) {
             glyphware::GlyphMetrics m;
             int w = 1000;
-            if (face.glyphMetricsUnscaled(*it, m)) {
+            if (face.glyphMetricsUnscaled(it->second, m)) {
                 w = static_cast<int>(m.advanceX * 1000.0f / unitsPerEm + 0.5f);
             }
             run.push_back(w);
@@ -822,9 +843,9 @@ std::string buildToUnicodeCMap(const std::map<uint32_t, uint32_t>& map) {
         const size_t n = std::min<size_t>(100, entries.size() - i);
         body += std::to_string(n) + " beginbfchar\n";
         for (size_t k = 0; k < n; ++k) {
-            const uint32_t gid = entries[i + k].first;
+            const uint32_t code = entries[i + k].first;
             const uint32_t cp = entries[i + k].second;
-            body += "<" + hex4(gid) + "> <";
+            body += "<" + hex4(code) + "> <";
             if (cp <= 0xFFFF) {
                 body += hex4(cp);
             } else {
@@ -871,6 +892,7 @@ std::string PdfWriter::build() {
 
         std::string fontData;
         std::string baseFont = font.baseFont;
+        bool subsetted = false;
         if (impl_->subsetFonts && !font.sfnt.noSubsetting()) {
             fontData = subsetFont(font.data, font.dataSize, font.face->faceIndex(), font.usedGlyphs,
                                   font.face->variations());
@@ -878,6 +900,7 @@ std::string PdfWriter::build() {
                 impl_->warnings.push_back("subsetting failed, embedding the full font: " + font.baseFont);
             } else {
                 baseFont = subsetTag(font.usedGlyphs) + "+" + font.baseFont;
+                subsetted = true;
             }
         }
         if (fontData.empty()) {
@@ -888,9 +911,25 @@ std::string PdfWriter::build() {
             }
             fontData.assign(reinterpret_cast<const char*>(font.data), font.dataSize);
         }
+        // CID-keyed CFF で charset の CID が GID と違うフォントは、CFF テーブルだけを
+        // CIDFontType0C で埋め込む。コードは CID で、charset が GID に写す。OpenType のまま
+        // （FontFile3 /OpenType）だと、charset を引くビューア（macOS の PDFKit）と
+        // コードを GID とみなすビューア（poppler）で結果が割れる
+        bool bareCff = false;
+        if (font.sfnt.isCFF && !font.sfnt.cidOfGid.empty()) {
+            // サブセットは単体の sfnt。丸ごと埋め込むときは元の face 番号で引く
+            std::string cff = extractCffTable(fontData.data(), fontData.size(),
+                                              subsetted ? 0 : font.face->faceIndex());
+            if (!cff.empty()) {
+                fontData = std::move(cff);
+                bareCff = true;
+            }
+        }
         const size_t fontLength = fontData.size();
         int fontFileId;
-        if (font.sfnt.isCFF) {
+        if (bareCff) {
+            fontFileId = addObject(stream("/Subtype /CIDFontType0C", fontData));
+        } else if (font.sfnt.isCFF) {
             fontFileId = addObject(stream("/Subtype /OpenType", fontData));
         } else {
             fontFileId = addObject(stream("/Length1 " + std::to_string(fontLength), fontData));
@@ -918,7 +957,9 @@ std::string PdfWriter::build() {
             std::to_string(fontFileId) + " 0 R >>";
         const int descriptorId = addObject(std::move(descriptor));
 
-        const std::string widths = buildWidthArray(*font.face, font.usedGlyphs, upem);
+        std::map<uint32_t, uint32_t> codes;   // コード → GID
+        for (uint32_t gid : font.usedGlyphs) codes.emplace(font.code(gid), gid);
+        const std::string widths = buildWidthArray(*font.face, codes, upem);
         std::string cidFont =
             "<< /Type /Font /Subtype /" +
             std::string(font.sfnt.isCFF ? "CIDFontType0" : "CIDFontType2") +
