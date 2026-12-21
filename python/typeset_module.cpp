@@ -279,6 +279,14 @@ Markdown → PDF は jtypeset.md（jtypeset-md コマンド）。)doc";
     m.def("system_font_dirs", &font::systemFontDirs, "OS のフォントのフォルダ（システム ＋ ユーザーフォント）");
     m.def("font_path_from_env", &font::fontPathFromEnv, py::arg("name") = "JTYPESET_FONT_PATH",
           "環境変数のフォルダの並び");
+    m.def("font_path_from_config", [](const std::string& path) {
+        std::string error;
+        std::vector<std::string> dirs = font::fontPathFromConfig(path, &error);
+        if (!error.empty()) throw py::value_error(path + ": " + error);
+        return dirs;
+    }, py::arg("path"),
+          "設定ファイル（JSON。コメントと末尾のカンマを許す）の \"fonts\" のフォルダの並び。相対パスは設定ファイルのフォルダが基準。"
+          "ファイルが無ければ空、書式の誤りは ValueError");
     py::class_<font::FontSet>(m, "FontSet",
                               "フォントの集合。load_file / load_bytes で開くか declare で宣言（初回使用時に開く）し、"
                               "TextStyle の family（キーまたは family 名）で引く。同じ family の複数 face から weight / italic の"

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 
 #include "typeset/font/font_files.hpp"
 
@@ -66,4 +67,77 @@ TEST_CASE("font_files: 共有フォントフォルダ・OS のフォント・環
     CHECK(font::fontPathFromEnv("TS_TEST_FONT_PATH") == std::vector<std::string>{"/a/fonts", "/b", "/c"});
 #endif
     CHECK(font::fontPathFromEnv("TS_TEST_NO_SUCH_VAR").empty());
+}
+
+TEST_CASE("font_files: 設定ファイルの fonts") {
+    const fs::path dir = fs::temp_directory_path() / "typeset_test_config";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    auto write = [&](const char* name, const std::string& text) {
+        std::ofstream(dir / name, std::ios::binary) << text;
+        return (dir / name).u8string();
+    };
+    const fs::path base = dir.lexically_normal();
+    auto rel = [&](const char* p) { return (base / fs::u8path(p)).lexically_normal().u8string(); };
+    std::string err;
+
+    // コメント・末尾のカンマ・ほかのキー・BOM・\u のエスケープ
+    const std::string a = write("a.json",
+                                "\xEF\xBB\xBF{\n"
+                                "  // tools の中のフォント\n"
+                                "  \"other\": {\"x\": [1, 2.5, true, null, \"s\"]},\n"
+                                "  /* 複数行の\n     コメント */\n"
+                                "  \"fonts\": [\"mdyomu/data\", \"../fonts\", \"\\u30d5\\u30a9\\u30f3\\u30c8\",],\n"
+                                "}\n");
+    const std::vector<std::string> got = font::fontPathFromConfig(a, &err);
+    CHECK(err.empty());
+    REQUIRE(got.size() == 3);
+    CHECK(got[0] == rel("mdyomu/data"));
+    CHECK(got[1] == rel("../fonts"));
+    CHECK(got[2] == rel(u8"フォント"));
+
+    // 文字列 1 つ・絶対パス
+#ifdef _WIN32
+    const std::string absDir = "C:/abs/fonts";
+#else
+    const std::string absDir = "/abs/fonts";
+#endif
+    CHECK(font::fontPathFromConfig(write("b.json", "{\"fonts\": \"" + absDir + "\"}"), &err) ==
+          std::vector<std::string>{fs::u8path(absDir).lexically_normal().u8string()});
+    CHECK(font::fontPathFromConfig(write("c.json", "{\"name\": 1}"), &err).empty());
+    CHECK(err.empty());
+
+    // 無いファイルはエラーにしない・書式の誤りは行番号つきで
+    CHECK(font::fontPathFromConfig((dir / "none.json").u8string(), &err).empty());
+    CHECK(err.empty());
+    CHECK(font::fontPathFromConfig(write("d.json", "{\n\"fonts\": [1]\n}"), &err).empty());
+    CHECK(err.find("2 行目") == 0);
+    CHECK(font::fontPathFromConfig(write("e.json", "[\"x\"]"), &err).empty());
+    CHECK_FALSE(err.empty());
+    CHECK(font::fontPathFromConfig(write("f.json", "{\"fonts\": [\"x\"]} x"), &err).empty());
+    CHECK_FALSE(err.empty());
+
+    // ファイル名をフォルダの順に探す
+    write("x.ttf", "");
+    fs::create_directories(dir / "sub");
+    std::ofstream(dir / "sub" / "x.ttf", std::ios::binary) << "";
+    CHECK(fs::u8path(font::findFontFile("x.ttf", {(dir / "none").u8string(), (dir / "sub").u8string(), dir.u8string()})) ==
+          dir / "sub" / "x.ttf");
+    CHECK(font::findFontFile("y.ttf", {dir.u8string()}).empty());
+    CHECK(font::findFontFile("sub", {dir.u8string()}).empty());   // フォルダは返さない
+
+    // 環境変数 → 設定ファイル（このテストの実行ファイルの隣には置かない）
+#ifdef _WIN32
+    _putenv_s("TS_TEST_APP_FONTS", "C:\\env\\fonts");
+    const std::vector<std::string> app = font::appFontDirs("TS_TEST_APP_FONTS", &err);
+    REQUIRE(!app.empty());
+    CHECK(app[0] == "C:\\env\\fonts");
+    _putenv_s("TS_TEST_APP_FONTS", "");
+#endif
+
+    // 実行ファイルの隣の「実行ファイル名.json」
+    const fs::path cfg = fs::u8path(font::appConfigPath());
+    CHECK(cfg.extension() == ".json");
+    CHECK(fs::is_directory(cfg.parent_path()));
+    fs::remove_all(dir);
 }

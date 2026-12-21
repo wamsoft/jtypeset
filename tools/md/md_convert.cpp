@@ -316,10 +316,18 @@ std::string joinPath(const std::string& base, const std::string& p) {
     return pathString(u8path(base) / u8path(p));
 }
 
-/// 既定のフォントの候補を探す。data/ の候補は文書のフォルダ → 今のフォルダ → 共有フォントフォルダの順
+/// 既定のフォントの候補を探す。data/ の候補は 環境変数 JTYPESET_FONT_PATH → 実行ファイルの隣の設定ファイルの "fonts"
+/// → 文書のフォルダ → 今のフォルダ → 共有フォントフォルダの順
 std::string findDefaultFontIn(const std::string& baseDir, const std::string& cand,
                               const std::function<bool(const std::string&)>& fileOk) {
     if (isAbsolute(cand)) return fileOk(cand) ? cand : std::string();
+    if (cand.rfind("data/", 0) == 0) {
+        static const std::vector<std::string> appDirs = font::appFontDirs();
+        for (const std::string& dir : appDirs) {
+            const std::string p = joinPath(dir, cand.substr(5));
+            if (fileOk(p)) return p;
+        }
+    }
     const std::string inBase = joinPath(baseDir, cand);
     if (fileOk(inBase)) return inBase;
     if (fileOk(cand)) return cand;
