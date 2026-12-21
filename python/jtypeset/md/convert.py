@@ -381,6 +381,22 @@ class Converter:
 
     # ---- 準備 ----
 
+    def _find_default_font(self, cand: str) -> str:
+        """既定のフォントの候補を探す。data/ の候補は文書のフォルダ → 今のフォルダ → 共有フォントフォルダの順"""
+        if os.path.isabs(cand):
+            return cand if os.path.exists(cand) else ""
+        full = os.path.join(self.base_dir, cand)
+        if os.path.exists(full):
+            return full
+        if os.path.exists(cand):
+            return cand
+        if cand.startswith("data/"):
+            for d in ts.shared_font_dirs():
+                p = os.path.join(d, cand[5:])
+                if os.path.exists(p):
+                    return p
+        return ""
+
     def _setup_fonts(self) -> None:
         loaded: Dict[str, bool] = {}
         for f in self.opts.fonts:
@@ -419,9 +435,7 @@ class Converter:
             if key in loaded:
                 continue
             for cand in DEFAULT_FONT_CANDIDATES[key]:
-                full = cand if os.path.isabs(cand) else os.path.join(self.base_dir, cand)
-                if not os.path.exists(full):
-                    full = cand if os.path.exists(cand) else ""
+                full = self._find_default_font(cand)
                 if full and self.fonts.load_file(full, key):
                     loaded[key] = True
                     break
@@ -430,9 +444,7 @@ class Converter:
             if key not in loaded or f"{key}-bold" in loaded:
                 continue
             for cand in DEFAULT_BOLD_CANDIDATES.get(key, []):
-                full = cand if os.path.isabs(cand) else os.path.join(self.base_dir, cand)
-                if not os.path.exists(full):
-                    full = cand if os.path.exists(cand) else ""
+                full = self._find_default_font(cand)
                 if full:
                     self.fonts.declare(full, f"{key}-bold", [key], 700)
                     break

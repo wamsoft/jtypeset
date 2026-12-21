@@ -139,6 +139,13 @@ equation-format: "({n})"
 ---
 ```
 
+`fonts:` を書かないときは、serif / sans の既定のフォントを次の順で探します: Markdown のフォルダの `data/NotoSerifJP-Regular.otf`
+（sans は `NotoSansJP-Regular.otf`、太字は `-Bold`）→ 今のフォルダの `data/` → **共有フォントフォルダ** → OS のフォント（游明朝・ヒラギノ・Noto CJK など）。
+共有フォントフォルダは、同じフォントを使う複数のアプリが 1 組だけ持つための場所です
+（Windows `%LOCALAPPDATA%\wamsoft\fonts`・`%ProgramData%\wamsoft\fonts`、macOS `~/Library/Application Support/wamsoft/fonts`・
+`/Library/Application Support/wamsoft/fonts`、Linux `~/.local/share/wamsoft/fonts`・`/usr/share/wamsoft/fonts`）。
+C++ は `typeset/font/font_files.hpp`、Python は `jtypeset.shared_font_dirs()` などで同じ場所を引けます。
+
 キーの一覧は `jtypeset.md.Options` のフィールドです（`python -c "import jtypeset.md as m; help(m.Options)"`）。
 
 ## 5. 記法
