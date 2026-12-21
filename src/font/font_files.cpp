@@ -7,6 +7,19 @@
 #include <filesystem>
 #include <fstream>
 #include <set>
+#include <sstream>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -313,6 +326,264 @@ std::vector<std::string> fontPathFromEnv(const char* name) {
         else cur.push_back(c);
     }
     flush();
+    return out;
+}
+
+namespace {
+
+std::string executablePath() {
+#ifdef _WIN32
+    std::wstring buf(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+        if (n == 0) return std::string();
+        if (n < buf.size()) return toUtf8(fs::path(buf.substr(0, n)));
+        buf.resize(buf.size() * 2);
+    }
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string buf(size, '\0');
+    if (size == 0 || _NSGetExecutablePath(buf.data(), &size) != 0) return std::string();
+    std::error_code ec;
+    const fs::path p = fs::weakly_canonical(fs::path(buf.c_str()), ec);
+    return ec ? std::string(buf.c_str()) : p.string();
+#else
+    std::error_code ec;
+    const fs::path p = fs::read_symlink("/proc/self/exe", ec);
+    return ec ? std::string() : p.string();
+#endif
+}
+
+// "fonts" だけを取り出す小さな JSON 読み（コメント・末尾のカンマを許す）
+class ConfigReader {
+public:
+    explicit ConfigReader(const std::string& s) : s_(s) {}
+
+    bool readFonts(std::vector<std::string>& out, std::string& error) {
+        skipWs();
+        if (!eat('{')) return fail("先頭が { ではありません", error);
+        for (;;) {
+            skipWs();
+            if (eat('}')) break;
+            std::string key;
+            if (!readString(key)) return fail("キーが文字列ではありません", error);
+            skipWs();
+            if (!eat(':')) return fail("キーのあとに : がありません", error);
+            skipWs();
+            if (key == "fonts") {
+                out.clear();
+                std::string v;
+                if (peek() == '"') {
+                    if (!readString(v)) return fail("\"fonts\" の文字列が閉じていません", error);
+                    out.push_back(v);
+                } else if (eat('[')) {
+                    for (;;) {
+                        skipWs();
+                        if (eat(']')) break;
+                        if (!readString(v)) return fail("\"fonts\" の要素が文字列ではありません", error);
+                        out.push_back(v);
+                        skipWs();
+                        if (eat(',')) continue;
+                        if (eat(']')) break;
+                        return fail("\"fonts\" の配列が閉じていません", error);
+                    }
+                } else {
+                    return fail("\"fonts\" は文字列か文字列の配列にしてください", error);
+                }
+            } else if (!skipValue()) {
+                return fail("\"" + key + "\" の値が読めません", error);
+            }
+            skipWs();
+            if (eat(',')) continue;
+            if (eat('}')) break;
+            return fail(", か } がありません", error);
+        }
+        skipWs();
+        if (i_ != s_.size()) return fail("} のあとに余計なものがあります", error);
+        return true;
+    }
+
+private:
+    bool fail(const std::string& what, std::string& error) {
+        int line = 1;
+        for (size_t k = 0; k < i_ && k < s_.size(); ++k) if (s_[k] == '\n') ++line;
+        error = std::to_string(line) + " 行目: " + what;
+        return false;
+    }
+    char peek() const { return i_ < s_.size() ? s_[i_] : '\0'; }
+    bool eat(char c) {
+        if (peek() != c) return false;
+        ++i_;
+        return true;
+    }
+    void skipWs() {
+        for (;;) {
+            const char c = peek();
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                ++i_;
+            } else if (c == '/' && i_ + 1 < s_.size() && s_[i_ + 1] == '/') {
+                while (i_ < s_.size() && s_[i_] != '\n') ++i_;
+            } else if (c == '/' && i_ + 1 < s_.size() && s_[i_ + 1] == '*') {
+                const size_t e = s_.find("*/", i_ + 2);
+                i_ = e == std::string::npos ? s_.size() : e + 2;
+            } else {
+                return;
+            }
+        }
+    }
+    static void putUtf8(std::string& out, uint32_t cp) {
+        if (cp < 0x80) {
+            out += static_cast<char>(cp);
+        } else if (cp < 0x800) {
+            out += static_cast<char>(0xC0 | (cp >> 6));
+            out += static_cast<char>(0x80 | (cp & 0x3F));
+        } else if (cp < 0x10000) {
+            out += static_cast<char>(0xE0 | (cp >> 12));
+            out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (cp & 0x3F));
+        } else {
+            out += static_cast<char>(0xF0 | (cp >> 18));
+            out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+            out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (cp & 0x3F));
+        }
+    }
+    bool hex4(uint32_t& v) {
+        if (i_ + 4 > s_.size()) return false;
+        v = 0;
+        for (int k = 0; k < 4; ++k) {
+            const char c = s_[i_++];
+            v <<= 4;
+            if (c >= '0' && c <= '9') v |= static_cast<uint32_t>(c - '0');
+            else if (c >= 'a' && c <= 'f') v |= static_cast<uint32_t>(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') v |= static_cast<uint32_t>(c - 'A' + 10);
+            else return false;
+        }
+        return true;
+    }
+    bool readString(std::string& out) {
+        out.clear();
+        if (!eat('"')) return false;
+        while (i_ < s_.size()) {
+            const char c = s_[i_++];
+            if (c == '"') return true;
+            if (c == '\n') return false;
+            if (c != '\\') {
+                out += c;
+                continue;
+            }
+            if (i_ >= s_.size()) return false;
+            const char e = s_[i_++];
+            switch (e) {
+            case '"': out += '"'; break;
+            case '\\': out += '\\'; break;
+            case '/': out += '/'; break;
+            case 'b': out += '\b'; break;
+            case 'f': out += '\f'; break;
+            case 'n': out += '\n'; break;
+            case 'r': out += '\r'; break;
+            case 't': out += '\t'; break;
+            case 'u': {
+                uint32_t cp = 0;
+                if (!hex4(cp)) return false;
+                if (cp >= 0xD800 && cp < 0xDC00 && i_ + 1 < s_.size() && s_[i_] == '\\' && s_[i_ + 1] == 'u') {
+                    i_ += 2;
+                    uint32_t lo = 0;
+                    if (!hex4(lo) || lo < 0xDC00 || lo >= 0xE000) return false;
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                }
+                putUtf8(out, cp);
+                break;
+            }
+            default: return false;
+            }
+        }
+        return false;
+    }
+    bool skipValue(int depth = 0) {
+        if (depth > 64) return false;
+        skipWs();
+        const char c = peek();
+        if (c == '"') {
+            std::string tmp;
+            return readString(tmp);
+        }
+        if (c == '{' || c == '[') {
+            const char close = c == '{' ? '}' : ']';
+            ++i_;
+            for (;;) {
+                skipWs();
+                if (eat(close)) return true;
+                if (c == '{') {
+                    std::string k;
+                    if (!readString(k)) return false;
+                    skipWs();
+                    if (!eat(':')) return false;
+                }
+                if (!skipValue(depth + 1)) return false;
+                skipWs();
+                if (eat(',')) continue;
+                if (eat(close)) return true;
+                return false;
+            }
+        }
+        // 数値・true・false・null
+        const size_t start = i_;
+        while (i_ < s_.size()) {
+            const char d = s_[i_];
+            if (std::isalnum(static_cast<unsigned char>(d)) || d == '-' || d == '+' || d == '.') ++i_;
+            else break;
+        }
+        return i_ > start;
+    }
+
+    const std::string& s_;
+    size_t i_ = 0;
+};
+
+} // namespace
+
+std::string appConfigPath() {
+    const std::string exe = executablePath();
+    if (exe.empty()) return std::string();
+    fs::path p = fromUtf8(exe);
+    p.replace_extension(".json");
+    return toUtf8(p);
+}
+
+std::vector<std::string> fontPathFromConfig(const std::string& configPath, std::string* error) {
+    std::vector<std::string> out;
+    if (error) error->clear();
+    if (configPath.empty()) return out;
+    const fs::path cfg = fromUtf8(configPath);
+    std::error_code ec;
+    if (!fs::exists(cfg, ec)) return out;
+    std::ifstream f(cfg, std::ios::binary);
+    if (!f) {
+        if (error) *error = "開けません";
+        return out;
+    }
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    std::string text = ss.str();
+    if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF && static_cast<unsigned char>(text[1]) == 0xBB &&
+        static_cast<unsigned char>(text[2]) == 0xBF) {
+        text.erase(0, 3);   // BOM
+    }
+    std::vector<std::string> dirs;
+    std::string err;
+    if (!ConfigReader(text).readFonts(dirs, err)) {
+        if (error) *error = err;
+        return out;
+    }
+    const fs::path base = cfg.parent_path();
+    for (const std::string& d : dirs) {
+        if (d.empty()) continue;
+        fs::path p = fromUtf8(d);
+        if (p.is_relative()) p = base / p;
+        out.push_back(toUtf8(p.lexically_normal()));
+    }
     return out;
 }
 

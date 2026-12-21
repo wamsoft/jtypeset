@@ -2497,6 +2497,10 @@ def fit_paragraph(fonts: FontSet, paragraph: Paragraph, writing_mode: WritingMod
     """
     行数上限に収まるまで文字サイズを段階的に縮めて組む（吹き出しのフィット）。ParagraphLayout の scale / fits を見る
     """
+def font_path_from_config(path: str) -> list[str]:
+    """
+    設定ファイル（JSON。コメントと末尾のカンマを許す）の "fonts" のフォルダの並び。相対パスは設定ファイルのフォルダが基準。ファイルが無ければ空、書式の誤りは ValueError
+    """
 def font_path_from_env(name: str = 'JTYPESET_FONT_PATH') -> list[str]:
     """
     環境変数のフォルダの並び

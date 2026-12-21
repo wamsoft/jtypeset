@@ -8,11 +8,13 @@
 // FontDeclaration にして FontSet::declare する（実際に使う face しか開かない）。
 //
 // 探す場所の決まり（アプリ共通。順に優先）:
-//   1. 環境変数 JTYPESET_FONT_PATH（fontPathFromEnv）
-//   2. 文書・案件のフォント（アプリが決める）
-//   3. アプリ自身の data/（アプリが決める）
-//   4. 共有フォントフォルダ（sharedFontDirs。ユーザーごと → マシン全体）
-//   5. OS のフォント（systemFontDirs。システム ＋ ユーザーフォント）
+//   1. 環境変数 JTYPESET_FONT_PATH（fontPathFromEnv）。外から一時的に上書きするとき
+//   2. 実行ファイルの隣の設定ファイル「実行ファイル名.json」の "fonts"（appConfigPath・fontPathFromConfig）。
+//      普段の設定。相対パスは設定ファイルのあるフォルダが基準なので、アプリのフォルダごと写しても動く
+//   3. 文書・案件のフォント（アプリが決める）
+//   4. アプリ自身の data/（アプリが決める）
+//   5. 共有フォントフォルダ（sharedFontDirs。ユーザーごと → マシン全体）
+//   6. OS のフォント（systemFontDirs。システム ＋ ユーザーフォント）
 // 共有フォントフォルダは、同じフォントを使う複数のアプリが 1 組だけ持つための場所:
 //   Windows  %LOCALAPPDATA%\wamsoft\fonts             / %ProgramData%\wamsoft\fonts
 //   macOS    ~/Library/Application Support/wamsoft/fonts / /Library/Application Support/wamsoft/fonts
@@ -57,6 +59,19 @@ std::vector<std::string> systemFontDirs();
 
 /// 環境変数のフォルダの並び（Windows は ';'、ほかは ':' か ';' で区切る）。無ければ空
 std::vector<std::string> fontPathFromEnv(const char* name = "JTYPESET_FONT_PATH");
+
+/// 実行ファイルの隣の設定ファイルのパス（tools/app.exe なら tools/app.json）。
+/// 実行ファイルの場所が分からなければ空。ファイルがあるかは見ない。
+/// macOS の .app では Contents/MacOS/ の中を指す
+std::string appConfigPath();
+
+/// 設定ファイル（JSON）の "fonts" のフォルダの並び。"fonts" は文字列 1 つか文字列の配列。
+/// 相対パスは設定ファイルのあるフォルダからの相対にして返す。
+/// コメント（// と /* */）と末尾のカンマを許す。ほかのキーは読み飛ばす。
+/// ファイルが無ければ空（error は空のまま）。読めない・書式が違うときは空を返し、error に理由を入れる。
+///   { // tools/ の中のフォント
+///     "fonts": ["mdyomu/data", "fonts"] }
+std::vector<std::string> fontPathFromConfig(const std::string& configPath, std::string* error = nullptr);
 
 } // namespace typeset::font
 
