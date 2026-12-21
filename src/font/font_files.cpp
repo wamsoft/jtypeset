@@ -587,4 +587,23 @@ std::vector<std::string> fontPathFromConfig(const std::string& configPath, std::
     return out;
 }
 
+std::vector<std::string> appFontDirs(const char* envName, std::string* configError) {
+    std::vector<std::string> out = fontPathFromEnv(envName);
+    const std::string cfg = appConfigPath();
+    std::string err;
+    for (std::string& d : fontPathFromConfig(cfg, &err)) out.push_back(std::move(d));
+    if (configError) *configError = err.empty() ? std::string() : cfg + ": " + err;
+    return out;
+}
+
+std::string findFontFile(const std::string& name, const std::vector<std::string>& dirs) {
+    if (name.empty()) return std::string();
+    for (const std::string& d : dirs) {
+        const fs::path p = fromUtf8(d) / fromUtf8(name);
+        std::error_code ec;
+        if (fs::is_regular_file(p, ec)) return toUtf8(p);
+    }
+    return std::string();
+}
+
 } // namespace typeset::font

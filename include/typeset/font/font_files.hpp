@@ -73,6 +73,13 @@ std::string appConfigPath();
 ///     "fonts": ["mdyomu/data", "fonts"] }
 std::vector<std::string> fontPathFromConfig(const std::string& configPath, std::string* error = nullptr);
 
+/// アプリが自分の既定より先に見るフォルダ: 環境変数（envName）→ 実行ファイルの隣の設定ファイルの "fonts"。
+/// 設定ファイルの書式の誤りは configError に入れる（"<パス>: <行> 行目: <理由>"。無ければ空）
+std::vector<std::string> appFontDirs(const char* envName = "JTYPESET_FONT_PATH", std::string* configError = nullptr);
+
+/// dirs の順にファイル名 name を探して、最初に見つかったパスを返す（下の階層は見ない）。無ければ空
+std::string findFontFile(const std::string& name, const std::vector<std::string>& dirs);
+
 } // namespace typeset::font
 
 #endif // TYPESET_FONT_FONT_FILES_HPP

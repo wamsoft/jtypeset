@@ -117,6 +117,24 @@ TEST_CASE("font_files: 設定ファイルの fonts") {
     CHECK(font::fontPathFromConfig(write("f.json", "{\"fonts\": [\"x\"]} x"), &err).empty());
     CHECK_FALSE(err.empty());
 
+    // ファイル名をフォルダの順に探す
+    write("x.ttf", "");
+    fs::create_directories(dir / "sub");
+    std::ofstream(dir / "sub" / "x.ttf", std::ios::binary) << "";
+    CHECK(fs::u8path(font::findFontFile("x.ttf", {(dir / "none").u8string(), (dir / "sub").u8string(), dir.u8string()})) ==
+          dir / "sub" / "x.ttf");
+    CHECK(font::findFontFile("y.ttf", {dir.u8string()}).empty());
+    CHECK(font::findFontFile("sub", {dir.u8string()}).empty());   // フォルダは返さない
+
+    // 環境変数 → 設定ファイル（このテストの実行ファイルの隣には置かない）
+#ifdef _WIN32
+    _putenv_s("TS_TEST_APP_FONTS", "C:\\env\\fonts");
+    const std::vector<std::string> app = font::appFontDirs("TS_TEST_APP_FONTS", &err);
+    REQUIRE(!app.empty());
+    CHECK(app[0] == "C:\\env\\fonts");
+    _putenv_s("TS_TEST_APP_FONTS", "");
+#endif
+
     // 実行ファイルの隣の「実行ファイル名.json」
     const fs::path cfg = fs::u8path(font::appConfigPath());
     CHECK(cfg.extension() == ".json");
