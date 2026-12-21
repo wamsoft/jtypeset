@@ -206,6 +206,71 @@ TEST_CASE("sfnt_info: fsType embedding permissions and TTC face directories") {
     CHECK_FALSE(typeset::backend::parseSfnt(ttc.data(), ttc.size(), bad, 2));
 }
 
+TEST_CASE("sfnt_info / PDF: CID-keyed CFF writes CIDs (charset), not glyph IDs") {
+    // Noto Sans JP は CID-keyed CFF で、GID 372 以降は GID と CID が違う（「組」は GID 10099 / CID 30941）。
+    // CIDFontType0 のコード（Identity-H）は charset で CID として引かれるので、GID を書くと
+    // charset に従うビューア（macOS の PDFKit など）で字が消える
+    std::ifstream f("data/NotoSansJP-Regular.otf", std::ios::binary);
+    if (!f) { MESSAGE("font not found; skipping"); return; }
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    SfntInfo info;
+    REQUIRE(typeset::backend::parseSfnt(bytes.data(), bytes.size(), info));
+    REQUIRE(info.isCFF);
+    REQUIRE_FALSE(info.cidOfGid.empty());
+    CHECK(info.cid(0) == 0);
+    CHECK(info.cid(17) == 17);        // 「0」は一致する
+    CHECK(info.cid(1205) == 1461);    // 「あ」
+    CHECK(info.cid(10099) == 30941);  // 「組」
+    CHECK(info.cid(372) == 628);
+
+    // GID と CID が全て一致する CFF（Noto Serif JP）と glyf は写さない
+    {
+        std::ifstream g("data/NotoSerifJP-Regular.otf", std::ios::binary);
+        std::vector<uint8_t> b((std::istreambuf_iterator<char>(g)), std::istreambuf_iterator<char>());
+        SfntInfo s;
+        if (!b.empty() && typeset::backend::parseSfnt(b.data(), b.size(), s)) CHECK(s.cidOfGid.empty());
+        std::ifstream t("data/NotoSans-Regular.ttf", std::ios::binary);
+        std::vector<uint8_t> tb((std::istreambuf_iterator<char>(t)), std::istreambuf_iterator<char>());
+        SfntInfo ts;
+        if (!tb.empty() && typeset::backend::parseSfnt(tb.data(), tb.size(), ts)) {
+            CHECK_FALSE(ts.isCFF);
+            CHECK(ts.cidOfGid.empty());
+        }
+    }
+
+    // PDF: コンテンツ・ToUnicode・/W がそろって CID を使う
+    font::FontSet fonts;
+    if (!fonts.loadFile("data/NotoSansJP-Regular.otf", "sans")) return;
+    TextStyle st;
+    st.font.family = {"sans"};
+    st.size = 20.0f;
+    inl::Paragraph para = inl::Paragraph::plain(u"組0", st);
+    para.style.align = Align::Start;
+    para.style.lineBreak.justify = false;
+    inl::ParagraphLayouter layouter(fonts);
+    const inl::ConstantLineShape shape(200.0f);
+    const inl::ParagraphFragment frag = layouter.layout(para, WritingMode::HorizontalTb, shape);
+    dl::DisplayList page;
+    page.page = Size{240, 80};
+    inl::emitParagraph(page, frag, WritingMode::HorizontalTb, Point{20, 40});
+
+    PdfWriter pdf;
+    pdf.setCompressStreams(false);
+    pdf.addPage(page);
+    REQUIRE(pdf.save("build/cff_cid.pdf"));
+    CHECK(pdf.warnings().empty());
+    std::ifstream in("build/cff_cid.pdf", std::ios::binary);
+    const std::string out((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(out.find("<78DD> Tj") != std::string::npos);    // CID 30941
+    CHECK(out.find("<2773> Tj") == std::string::npos);    // GID 10099 は書かない
+    CHECK(out.find("<0011> Tj") != std::string::npos);    // 「0」
+    CHECK(out.find("<78DD> <7D44>") != std::string::npos); // ToUnicode
+    CHECK(out.find(" 30941 [") != std::string::npos);      // /W
+    // charset を確実に引かせるため、OpenType ではなく CFF テーブルだけを埋め込む
+    CHECK(out.find("/Subtype /CIDFontType0C") != std::string::npos);
+    CHECK(out.find("/Subtype /OpenType") == std::string::npos);
+}
+
 TEST_CASE("gradients: linear and radial paint on rects, paths and glyphs in all three backends") {
     font::FontSet fonts;
     auto latin = fonts.loadFile("data/NotoSerif-Regular.ttf", "serif");

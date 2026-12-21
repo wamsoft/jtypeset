@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 /**
  * sfnt_info — フォントファイル（sfnt）から PDF の FontDescriptor に必要な値を拾う
@@ -28,6 +29,12 @@ struct SfntInfo {
     bool isFixedPitch = false;
     bool isSerif = false;                             ///< OS/2 の PANOSE から推定
     uint16_t fsType = 0;                              ///< OS/2 の埋め込み許可ビット（無ければ 0 = Installable）
+
+    /// CID-keyed CFF の charset（GID → CID）。GID と CID が全て一致するとき、
+    /// 名前付きの CFF、glyf のときは空。CIDFontType0 では PDF のコード（Identity-H）が
+    /// CID として charset で引かれるので、GID ではなくこの CID を書く
+    std::vector<uint16_t> cidOfGid;
+    uint32_t cid(uint32_t gid) const { return gid < cidOfGid.size() ? cidOfGid[gid] : gid; }
 
     /// 埋め込み許可の判定（OpenType 仕様 OS/2 fsType）
     bool embeddingRestricted() const { return (fsType & 0x000F) == 0x0002; }   ///< Restricted License: 埋め込み不可
