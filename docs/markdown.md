@@ -369,7 +369,7 @@ pages = conv.layout()
 | キー | 既定 | 内容 |
 |---|---|---|
 | `format` | `markdown`（`.txt` なら `text`） | `markdown` / `text`（記法を読む）/ `plain`（記法を読まず、1 行 = 1 段落でそのまま） |
-| `encoding` | `auto` | `auto` / `utf-8` / `utf-8-bom` / `utf-16le` / `utf-16be` / `shift_jis` |
+| `encoding` | `auto` | `auto` / `utf-8` / `utf-8-bom` / `utf-16le` / `utf-16be` / `shift_jis`（CP932）/ `shift_jis_x0208` / `shift_jis_2004` |
 | `tcy-digits` | 2 | 縦組みで自動の縦中横にする半角数字の桁数（0〜4） |
 | `latin-language` | `en` | 英字の続きに付ける言語（ハイフネーションと欧文の組み方に効く。空なら付けない） |
 | `vertical-quotes` | true | 縦組みの和文の “ ” を 〝 〟 で組む |

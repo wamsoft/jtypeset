@@ -1,13 +1,42 @@
 #include "typeset/text/encoding.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
+#include <utility>
+#include <vector>
 
 namespace typeset::text {
 
 namespace {
 
-#include "cp932_table.inc"
+struct SjisEncodeEntry {
+    uint32_t cp1, cp2;   ///< 2 文字の並びでなければ cp2 = 0
+    uint16_t code;
+};
+
+#include "sjis_tables.inc"
+
+struct SjisVariant {
+    const uint32_t (*decode)[kSjisTrailLast - kSjisTrailFirst + 1];
+    const SjisEncodeEntry* encode;
+    size_t encodeCount;
+    bool byte80;   ///< 0x80 を U+0080 として読み書きする（CP932）
+};
+
+template <size_t N>
+constexpr SjisVariant variantOf(const uint32_t (*decode)[kSjisTrailLast - kSjisTrailFirst + 1],
+                                const SjisEncodeEntry (&encode)[N], bool byte80) {
+    return SjisVariant{decode, encode, N, byte80};
+}
+
+SjisVariant sjisVariant(TextEncoding e) {
+    switch (e) {
+    case TextEncoding::ShiftJisX0208: return variantOf(kJisDecode, kJisEncode, false);
+    case TextEncoding::ShiftJis2004: return variantOf(kSjis2004Decode, kSjis2004Encode, false);
+    default: return variantOf(kCp932Decode, kCp932Encode, true);
+    }
+}
 
 constexpr char32_t kReplacement = 0xFFFD;
 
@@ -61,16 +90,17 @@ int leadIndex(uint8_t c) {
     return -1;
 }
 
-DecodedText decodeShiftJis(std::string_view s) {
+DecodedText decodeShiftJis(std::string_view s, TextEncoding enc) {
+    const SjisVariant v = sjisVariant(enc);
     DecodedText d;
-    d.encoding = TextEncoding::ShiftJis;
+    d.encoding = enc;
     d.utf8.reserve(s.size() * 3 / 2);
     for (size_t i = 0; i < s.size();) {
         const uint8_t c = static_cast<uint8_t>(s[i]);
         if (c < 0x80) {
             d.utf8 += static_cast<char>(c);
             ++i;
-        } else if (c == 0x80) {
+        } else if (c == 0x80 && v.byte80) {
             appendUtf8(d.utf8, 0x80);
             ++i;
         } else if (c >= 0xA1 && c <= 0xDF) {   // 半角カナ
@@ -78,8 +108,12 @@ DecodedText decodeShiftJis(std::string_view s) {
             ++i;
         } else if (const int li = leadIndex(c); li >= 0 && i + 1 < s.size()) {
             const uint8_t t = static_cast<uint8_t>(s[i + 1]);
-            const uint16_t u = (t >= kCp932TrailFirst && t <= kCp932TrailLast) ? kCp932Decode[li][t - kCp932TrailFirst] : 0;
-            if (u) {
+            const uint32_t u = (t >= kSjisTrailFirst && t <= kSjisTrailLast) ? v.decode[li][t - kSjisTrailFirst] : 0;
+            if (u >= kSjisSeqBase) {
+                appendUtf8(d.utf8, kSjis2004Seq[u - kSjisSeqBase][0]);
+                appendUtf8(d.utf8, kSjis2004Seq[u - kSjisSeqBase][1]);
+                i += 2;
+            } else if (u) {
                 appendUtf8(d.utf8, u);
                 i += 2;
             } else {
@@ -164,8 +198,43 @@ const char* encodingName(TextEncoding e) {
     case TextEncoding::Utf16LE: return "UTF-16 LE";
     case TextEncoding::Utf16BE: return "UTF-16 BE";
     case TextEncoding::ShiftJis: return "Shift_JIS";
+    case TextEncoding::ShiftJisX0208: return "Shift_JIS (JIS X 0208)";
+    case TextEncoding::ShiftJis2004: return "Shift_JIS-2004";
     }
     return "UTF-8";
+}
+
+const char* encodingKey(TextEncoding e) {
+    switch (e) {
+    case TextEncoding::Utf8: return "utf-8";
+    case TextEncoding::Utf8Bom: return "utf-8-bom";
+    case TextEncoding::Utf16LE: return "utf-16le";
+    case TextEncoding::Utf16BE: return "utf-16be";
+    case TextEncoding::ShiftJis: return "shift_jis";
+    case TextEncoding::ShiftJisX0208: return "shift_jis_x0208";
+    case TextEncoding::ShiftJis2004: return "shift_jis_2004";
+    }
+    return "utf-8";
+}
+
+std::optional<TextEncoding> encodingFromName(std::string_view name) {
+    std::string n;
+    for (char c : name) {
+        if (c == '-' || c == '_' || c == ' ') continue;
+        n += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    if (n == "utf8") return TextEncoding::Utf8;
+    if (n == "utf8bom") return TextEncoding::Utf8Bom;
+    if (n == "utf16le" || n == "utf16") return TextEncoding::Utf16LE;
+    if (n == "utf16be") return TextEncoding::Utf16BE;
+    if (n == "shiftjis" || n == "sjis" || n == "cp932" || n == "windows31j" || n == "mskanji") return TextEncoding::ShiftJis;
+    if (n == "shiftjisx0208" || n == "sjisx0208" || n == "jisx0208") return TextEncoding::ShiftJisX0208;
+    if (n == "shiftjis2004" || n == "sjis2004" || n == "shiftjisx0213" || n == "sjisx0213") return TextEncoding::ShiftJis2004;
+    return std::nullopt;
+}
+
+bool isShiftJis(TextEncoding e) {
+    return e == TextEncoding::ShiftJis || e == TextEncoding::ShiftJisX0208 || e == TextEncoding::ShiftJis2004;
 }
 
 bool isValidUtf8(std::string_view s) {
@@ -207,7 +276,9 @@ DecodedText decodeText(std::string_view bytes, std::optional<TextEncoding> force
         return decodeUtf16(bytes, little);
     }
     case TextEncoding::ShiftJis:
-        return decodeShiftJis(bytes);
+    case TextEncoding::ShiftJisX0208:
+    case TextEncoding::ShiftJis2004:
+        return decodeShiftJis(bytes, e);
     case TextEncoding::Utf8:
     default:
         return decodeUtf8(bytes, TextEncoding::Utf8);
@@ -255,28 +326,49 @@ std::string encodeText(std::string_view utf8, TextEncoding encoding, size_t* unm
         });
         return out;
     }
-    case TextEncoding::ShiftJis: {
-        const size_t n = sizeof(kCp932Encode) / sizeof(kCp932Encode[0]);
-        each([&](char32_t cp) {
+    case TextEncoding::ShiftJis:
+    case TextEncoding::ShiftJisX0208:
+    case TextEncoding::ShiftJis2004: {
+        const SjisVariant v = sjisVariant(encoding);
+        const SjisEncodeEntry* begin = v.encode;
+        const SjisEncodeEntry* end = v.encode + v.encodeCount;
+        auto find = [&](char32_t a, char32_t b) -> const SjisEncodeEntry* {
+            const SjisEncodeEntry* it = std::lower_bound(begin, end, std::make_pair(a, b), [](const SjisEncodeEntry& e, const std::pair<char32_t, char32_t>& k) {
+                return e.cp1 < k.first || (e.cp1 == k.first && e.cp2 < k.second);
+            });
+            return (it != end && it->cp1 == a && it->cp2 == b) ? it : nullptr;
+        };
+        // 2 文字の並びで 1 つの符号になるもの（Shift_JIS-2004 の か + 半濁点など）を先に見るので、1 文字先まで読む
+        std::vector<char32_t> cps;
+        each([&](char32_t cp) { cps.push_back(cp); });
+        for (size_t i = 0; i < cps.size(); ++i) {
+            const char32_t cp = cps[i];
             if (cp < 0x80) {
                 out += static_cast<char>(cp);
-            } else if (cp == 0x80) {
-                out += static_cast<char>(0x80);
-            } else if (cp >= 0xFF61 && cp <= 0xFF9F) {
-                out += static_cast<char>(0xA1 + (cp - 0xFF61));
-            } else {
-                const auto* begin = kCp932Encode;
-                const auto* end = kCp932Encode + n;
-                const auto* it = std::lower_bound(begin, end, cp, [](const uint16_t (&e)[2], char32_t c) { return e[0] < c; });
-                if (cp <= 0xFFFF && it != end && (*it)[0] == cp) {
-                    out += static_cast<char>((*it)[1] >> 8);
-                    out += static_cast<char>((*it)[1] & 0xFF);
-                } else {
-                    out += '?';
-                    if (unmappable) ++*unmappable;
-                }
+                continue;
             }
-        });
+            if (cp == 0x80 && v.byte80) {
+                out += static_cast<char>(0x80);
+                continue;
+            }
+            if (cp >= 0xFF61 && cp <= 0xFF9F) {
+                out += static_cast<char>(0xA1 + (cp - 0xFF61));
+                continue;
+            }
+            const SjisEncodeEntry* e = nullptr;
+            if (i + 1 < cps.size() && (e = find(cp, cps[i + 1]))) {
+                ++i;
+            } else {
+                e = find(cp, 0);
+            }
+            if (e) {
+                out += static_cast<char>(e->code >> 8);
+                out += static_cast<char>(e->code & 0xFF);
+            } else {
+                out += '?';
+                if (unmappable) ++*unmappable;
+            }
+        }
         return out;
     }
     }
